@@ -1,0 +1,213 @@
+# FolderPilot
+
+> **로컬 오프라인 우선(Offline-First) Windows 스마트 폴더 정리 데스크톱 앱**  
+> Tauri 2.x · Rust (`folderpilot-core` 독립 엔진) · React 19 · TypeScript · Tailwind CSS v4
+
+FolderPilot은 사용자가 지정한 폴더 내부의 파일과 하위 폴더를 **분석(스캔 · 콘텐츠 추출 · EXIF 촬영일 추출 · 주제/규격 분류)**한 뒤, 원본 파일을 전혀 건드리지 않는 **읽기 전용 미리보기(Preview)**에서 결과를 검토·수정하고 **명시적 승인 후 안전하게 정리**하는 Windows 10/11 (64-bit) 데스크톱 애플리케이션입니다.
+
+![FolderPilot UI Preview](sample.png)
+
+---
+
+## ✨ 핵심 특징
+
+- **오프라인 우선 동작:** 모든 핵심 기능(스캔, 추출, 분류, 미리보기, 이동, 이력, Undo/복구)이 인터넷 연결 없이 로컬에서 실행됩니다.
+- **원본 보호 & 명시적 승인:** 사용자가 미리보기에서 계획을 승인(`plan_hash` 검증)하기 전까지 파일 시스템은 절대 변경되지 않습니다. 기존 파일은 어떤 경우에도 덮어쓰지 않습니다.
+- **안전한 트랜잭션 & LIFO Undo:** 외부 NDJSON Transaction Journal에 의도를 먼저 기록(fsync)하고 단일 홉으로 이동합니다. 동일 볼륨 메타/`file_id` 검증, 교차 볼륨 전체 BLAKE3 검증, 중단 작업 복구, 루트별 **LIFO 강제 Undo**를 지원합니다.
+- **형식별 상위 폴더 → 주제별 하위 폴더 정리 (기본 모드):**
+  - 예: `00. Resources/`, `01. PDF/IEEE/`, `01. PDF/KEPIC/`, `02. Markdown/IEEE/`, `02. Markdown/KEPIC/`
+  - 자동 분류 주제 폴더는 **최소 2개 이상** 규칙을 적용하며, 묶이지 못한 파일·단독 파일은 모두 `00. Resources/`로 이동합니다.
+- **표준 규격 접두사 & 한글/영문 하이브리드 분류:**
+  - `IEEE`, `KEPIC` (`ENB`/`END`/`ENE`/`EME`/`QAP`), `IEC`, `ISO`, `NUREG`, `EPRI`, `KINS`, `KS` 등 기술 규격 접두사와 반복되는 대문자 코드 접두사 자동 통합
+  - 23개 목적 기반 Seed Taxonomy + 한글 복합명사 부분 매칭 + 영문 단·복수 정규화 + TF-IDF 코사인 유사도 클러스터링
+  - 프로젝트 마커(`.git`, `Cargo.toml`, `package.json` 등) 및 단일 형식의 다중 하위 폴더 구조(`이력서/삼성/`, `이력서/현대/`) 보존
+- **사용자 정의 정리 규칙 Markdown (`.md`) 지원:**
+  - 설정 화면 또는 대시보드 배지에서 원하는 `.md` 규칙 파일을 선택해 취향대로 정리 방식을 바꿀 수 있습니다.
+  - 간편 규칙 포맷과 **[rules/para_jd.md](rules/para_jd.md)**(`PARA-JD-Hybrid-Adaptive`, Johnny.Decimal **`"숫자. 폴더네임"`** 표준, 무번호 항목 `30. Resources/99. Etc` 취합)를 모두 지원합니다.
+- **순수 Rust EXIF·미디어 촬영일 추출기:**
+  - JPEG, TIFF/DNG/RAW, HEIC/HEIF, MP4/MOV(`moov/mvhd`)의 촬영일/생성 시각을 외부 크레이트 없이 추출해 `R02_Personal_Photos_EXIF` 같은 규칙으로 연/월 분류 및 파일명 템플릿을 제안합니다.
+- **미리보기(Preview) 수동 편집:**
+  - 예정 주제 폴더 **이름 변경**, **수동 폴더 추가/삭제**, 작업별 **이동 대상 폴더 드롭다운 변경**을 지원하며 변경 즉시 `plan_hash`가 재계산됩니다.
+- **선택적 외부 AI 보조 분류 (Google Gemini):**
+  - `.env`에 유효한 `GEMINI_API_KEY`가 있으면 자동 활성화되며, 명시적 동의 후 불확실 항목의 **파일명과 상위 키워드(최대 10개, 본문 원문 제외)**만 전송합니다.
+  - API 호출 실패 시 경고 후 자동으로 비활성화되고 오프라인 로컬 결과로 폴백합니다.
+- **다크 듀얼 패널 UI & 다국어:** `ko-KR`(기본) / `en-US` 로컬 번들 i18n.
+
+---
+
+## 🔄 동작 흐름
+
+```mermaid
+flowchart LR
+    A["폴더 선택"] --> B["스캔 (Read-Only)"]
+    B --> C["콘텐츠 · EXIF 추출"]
+    C --> D["로컬 분류 (+ 선택적 Gemini AI)"]
+    D --> E["미리보기 (이름 변경 · 폴더 추가 · 이동 수정)"]
+    E -->|명시적 승인 + plan_hash| F["Transaction Journal 기록 & 단일 홉 이동"]
+    F --> G["작업 이력 · LIFO Undo · 중단 복구"]
+```
+
+---
+
+## 🏗 아키텍처 & 폴더 구조
+
+```text
+FolderPilot/
+├── crates/
+│   └── folderpilot-core/        # Tauri/네트워크 의존성이 없는 독립 Rust 코어 엔진
+│       ├── src/
+│       │   ├── classifier/      # 토크나이저, 23개 Taxonomy, TF-IDF, 접두사, rules_md 파서
+│       │   ├── extractor/       # 20개 확장자 콘텐츠 추출기 + 순수 Rust EXIF 추출기
+│       │   ├── organizer/       # Johnny.Decimal 명명, 그룹핑, Read-Only 플래너
+│       │   ├── platform/        # RootGuard 경로 보안, Windows 파일/해시 추상화
+│       │   ├── scanner/         # SmartUnit 스캐너 (Junction/Symlink 스킵, 사이클 가드)
+│       │   ├── storage/         # SQLite(WAL) 저장소 및 마이그레이션
+│       │   └── transaction/     # NDJSON 저널, 실행기, Undo, 롤백, 크래시 복구
+│       └── tests/               # 골든 분류, 추출기, 플래닝 불변식, 트랜잭션, Undo 테스트
+├── src-tauri/                   # Tauri 2.x 얇은 데스크톱 셸 (IPC · Gemini AI 어댑터 · NSIS)
+│   ├── src/ai/gemini.rs         # 선택적 Gemini Interactions API 클라이언트
+│   ├── src/commands/            # IPC 커맨드 (scan, analysis, execute, history, ai, system)
+│   └── nsis/webview2-notice.nsh # WebView2 미설치 안내 훅 (한/영)
+├── src/                         # React 19 + TypeScript + Tailwind CSS v4 UI
+│   ├── pages/                   # Dashboard, AnalysisPage, PreviewPage, HistoryPage, SettingsPage
+│   ├── components/              # 공통 UI 및 듀얼 패널 파일 목록
+│   ├── services/tauriClient.ts  # 타입 안전 Tauri IPC 래퍼
+│   └── i18n/                    # ko-KR / en-US 로컬 번역 번들
+├── rules/
+│   └── para_jd.md               # PARA-JD 하이브리드 규칙 예시 (ITCS 실사용 구조 반영)
+├── docs/                        # 요구사항, ADR, 아키텍처, DB, 알고리즘, 사용자 매뉴얼
+├── .env.example                 # 선택적 Gemini AI 환경 변수 샘플
+└── Master Prompt FolderPilot.md # 마스터 개발 프롬프트 및 변경 이력
+```
+
+---
+
+## 🛠 기술 스택
+
+| 영역 | 기술 |
+|---|---|
+| Desktop Framework | Tauri 2.x |
+| Core Engine | Rust (workspace, `unwrap_used = "deny"`, `unsafe_code = "warn"`) |
+| Frontend | React 19, TypeScript 5.9, Vite 7, Tailwind CSS v4 |
+| Storage | SQLite (`rusqlite` bundled, WAL) |
+| Integrity / Parallel | BLAKE3, Rayon, Tokio |
+| Extractors | `lopdf`, `zip`, `quick-xml`, `encoding_rs`, `chardetng`, 순수 Rust EXIF 파서 |
+| Optional AI | Google Gemini Interactions API (`v1beta/interactions`, `reqwest` + `rustls`) |
+| Installer | Windows NSIS (`FolderPilot_0.1.0_x64-setup.exe`) |
+
+---
+
+## 🚀 개발 및 빌드 방법
+
+### 사전 요구 사항
+
+- Windows 10 / 11 (64-bit)
+- Rust (Edition 2024 지원 툴체인) + Visual Studio Build Tools 2022 (C++ Desktop workload)
+- Node.js & `pnpm`
+
+### 설치 및 실행
+
+```powershell
+# 프론트엔드 의존성 설치
+pnpm install
+
+# 개발 모드 실행 (Tauri 데스크톱 창)
+pnpm tauri dev
+```
+
+### 검증 및 테스트
+
+```powershell
+# 프론트엔드 린트 · 타입 체크 · 프로덕션 빌드
+pnpm lint
+pnpm typecheck
+pnpm build
+
+# Rust 포맷 · Clippy · 전체 단위/통합 테스트
+cargo fmt --all
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace
+```
+
+### Windows NSIS 설치 프로그램 빌드
+
+```powershell
+pnpm tauri build --bundles nsis
+```
+
+빌드 산출물:
+- 실행 파일: `target/release/folderpilot.exe`
+- 설치 프로그램: `target/release/bundle/nsis/FolderPilot_0.1.0_x64-setup.exe`
+
+> **WebView2 안내:** 대상 PC에 Microsoft Edge WebView2 Runtime이 없는 경우 NSIS 설치기가 인터넷 연결 후 다운로드하도록 한/영 안내 메시지를 표시합니다.
+
+---
+
+## 📝 사용자 정리 규칙 (`.md`) 사용법
+
+앱의 **설정 → 사용자 정리 규칙 파일 (.md)** 또는 **대시보드 상단 규칙 배지**에서 원하는 `.md` 파일을 선택할 수 있습니다. (규칙을 선택하지 않으면 기본 형식별·주제별 모드로 동작합니다.)
+
+### 1. 간편 규칙 형식
+
+```markdown
+## 기본 정책
+- group_by_format: true
+- min_group_size: 2
+
+## 형식명 접두사
+- IEEE -> IEEE
+- KEPIC, ENB, END, ENE -> KEPIC
+
+## 주제 키워드
+- 보안점검: 취약점, 펜테스트, pentest
+
+## 확장자 형식 폴더
+- CAD: dwg, dxf
+```
+
+### 2. PARA-JD 하이브리드 형식 ([rules/para_jd.md](rules/para_jd.md))
+
+- YAML Frontmatter(`algorithm_name`, `max_folder_depth`, `ai_policy`, `safety_policy.never_touch_patterns`)
+- `# [MACHINE_READABLE_TAXONOMY]` 고정 디렉터리 트리 및 `#` 주석 키워드
+- `# [MACHINE_READABLE_RULES]` Stage 2 고속 규칙 (`extensions`, `filename_regex`, `has_exif_date`, `rename_template`)
+- 모든 번호형 폴더는 **`"숫자. 폴더네임"`** 형식(예: `20. Areas/21. Finance_Tax`)을 사용하며, Johnny.Decimal 번호가 없는 항목은 **`30. Resources/99. Etc`**로 취합됩니다.
+
+---
+
+## 🤖 선택적 외부 AI 연동 (`.env`)
+
+외부 AI 없이도 FolderPilot은 100% 로컬로 동작합니다. 선택적으로 Google Gemini 보조 분류를 사용하려면 [.env.example](.env.example)을 참고해 프로젝트 루트(또는 `folderpilot.exe` 옆)에 `.env` 파일을 생성하세요.
+
+```env
+GEMINI_API_KEY="YOUR_ACTUAL_GEMINI_API_KEY"
+GEMINI_MODEL="gemini-3.8-flash"
+```
+
+- 빠른 응답(약 2~3초)이 필요하면 `GEMINI_MODEL="gemini-3.5-flash-lite"`를 권장합니다.
+- `.env`는 `.gitignore`에 등록되어 있어 Git 저장소에 커밋되지 않습니다. API 키는 프론트엔드나 로그에 노출되지 않습니다.
+- API 연동이 실패하면 경고 다이얼로그 표시 후 자동으로 비활성화되며 오프라인 로컬 분류로 폴백합니다.
+
+---
+
+## 🔒 보안 및 안전 원칙
+
+- `RootGuard`가 선택한 루트 외부로의 경로 탈출(`..`, Symlink, Windows Junction)을 차단합니다.
+- 문서 추출 시 안전 상한(50 MB 크기 / 200 KB 텍스트 / 5초 타임아웃 / PDF 50페이지 / CSV 200행 / ZIP 250 MB·50배 zip-bomb 가드)을 적용합니다.
+- EXIF 추출기는 파일 선두 2 MiB만 읽고 모든 오프셋을 경계 검사합니다.
+- 기존 파일 덮어쓰기를 금지하며, 이름 충돌 시 안전한 번호 접미사(`(1)`, `(2)`)로 처리합니다.
+- `folderpilot-core`는 Tauri·HTTP·TLS·`dotenvy` 의존성 없이 완전 독립 크레이트로 유지됩니다.
+
+---
+
+## 📚 관련 문서
+
+- [docs/README.md](docs/README.md) — 설계 문서 인덱스
+- [docs/user_manual.md](docs/user_manual.md) — 사용자 매뉴얼
+- [rules/para_jd.md](rules/para_jd.md) — PARA-JD 하이브리드 규칙 예시
+- [Master Prompt FolderPilot.md](Master%20Prompt%20FolderPilot.md) — 마스터 요구사항 및 구현 이력
+
+---
+
+## 📄 라이선스
+
+`MIT OR Apache-2.0`

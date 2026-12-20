@@ -1,0 +1,203 @@
+@import "tailwindcss";
+
+:root {
+  /* Raw tokens tuned for WCAG >= 4.5:1 text and >= 3:1 UI boundaries */
+  --fp-bg-light: #f3f4f6;
+  --fp-surface-light: #ffffff;
+  --fp-sidebar-light: #ebedf0;
+  --fp-elevated-light: #f8fafc;
+  --fp-border-light: #cbd2dc;
+  --fp-text-light: #181c22;
+  --fp-muted-light: #4b5563;
+  --fp-accent-light: #1d4ed8;
+  --fp-accent-fg-light: #ffffff;
+  --fp-accent-soft-light: #dbeafe;
+  --fp-ok-light: #15803d;
+  --fp-warn-light: #b45309;
+  --fp-danger-light: #b91c1c;
+  --fp-scroll-track-light: #e5e7eb;
+  --fp-scroll-thumb-light: #6b7280;
+
+  --fp-bg-dark: #14161a;
+  --fp-surface-dark: #1b1e24;
+  --fp-sidebar-dark: #171a1f;
+  --fp-elevated-dark: #232730;
+  --fp-border-dark: #343b47;
+  --fp-text-dark: #e6ebf2;
+  --fp-muted-dark: #9ba5b5;
+  --fp-accent-dark: #60a5fa;
+  --fp-accent-fg-dark: #0b1220;
+  --fp-accent-soft-dark: #1e2d44;
+  --fp-ok-dark: #4ade80;
+  --fp-warn-dark: #fbbf24;
+  --fp-danger-dark: #f87171;
+  --fp-scroll-track-dark: #171a1f;
+  --fp-scroll-thumb-dark: #586274;
+
+  /* Default dark explorer palette (ADR-14) */
+  --fp-bg: var(--fp-bg-dark);
+  --fp-surface: var(--fp-surface-dark);
+  --fp-sidebar: var(--fp-sidebar-dark);
+  --fp-elevated: var(--fp-elevated-dark);
+  --fp-border: var(--fp-border-dark);
+  --fp-text: var(--fp-text-dark);
+  --fp-muted: var(--fp-muted-dark);
+  --fp-accent: var(--fp-accent-dark);
+  --fp-accent-fg: var(--fp-accent-fg-dark);
+  --fp-accent-soft: var(--fp-accent-soft-dark);
+  --fp-ok: var(--fp-ok-dark);
+  --fp-warn: var(--fp-warn-dark);
+  --fp-danger: var(--fp-danger-dark);
+  --fp-scroll-track: var(--fp-scroll-track-dark);
+  --fp-scroll-thumb: var(--fp-scroll-thumb-dark);
+
+  color-scheme: dark;
+  accent-color: var(--fp-accent);
+  scrollbar-color: var(--fp-scroll-thumb) var(--fp-scroll-track);
+  font-family: "Segoe UI Variable", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --fp-bg: var(--fp-bg-light);
+  --fp-surface: var(--fp-surface-light);
+  --fp-sidebar: var(--fp-sidebar-light);
+  --fp-elevated: var(--fp-elevated-light);
+  --fp-border: var(--fp-border-light);
+  --fp-text: var(--fp-text-light);
+  --fp-muted: var(--fp-muted-light);
+  --fp-accent: var(--fp-accent-light);
+  --fp-accent-fg: var(--fp-accent-fg-light);
+  --fp-accent-soft: var(--fp-accent-soft-light);
+  --fp-ok: var(--fp-ok-light);
+  --fp-warn: var(--fp-warn-light);
+  --fp-danger: var(--fp-danger-light);
+  --fp-scroll-track: var(--fp-scroll-track-light);
+  --fp-scroll-thumb: var(--fp-scroll-thumb-light);
+}
+
+:root[data-theme="system"] {
+  color-scheme: light dark;
+}
+
+@supports (color: light-dark(white, black)) {
+  :root[data-theme="system"] {
+    --fp-bg: light-dark(var(--fp-bg-light), var(--fp-bg-dark));
+    --fp-surface: light-dark(var(--fp-surface-light), var(--fp-surface-dark));
+    --fp-sidebar: light-dark(var(--fp-sidebar-light), var(--fp-sidebar-dark));
+    --fp-elevated: light-dark(var(--fp-elevated-light), var(--fp-elevated-dark));
+    --fp-border: light-dark(var(--fp-border-light), var(--fp-border-dark));
+    --fp-text: light-dark(var(--fp-text-light), var(--fp-text-dark));
+    --fp-muted: light-dark(var(--fp-muted-light), var(--fp-muted-dark));
+    --fp-accent: light-dark(var(--fp-accent-light), var(--fp-accent-dark));
+    --fp-accent-fg: light-dark(var(--fp-accent-fg-light), var(--fp-accent-fg-dark));
+    --fp-accent-soft: light-dark(var(--fp-accent-soft-light), var(--fp-accent-soft-dark));
+    --fp-ok: light-dark(var(--fp-ok-light), var(--fp-ok-dark));
+    --fp-warn: light-dark(var(--fp-warn-light), var(--fp-warn-dark));
+    --fp-danger: light-dark(var(--fp-danger-light), var(--fp-danger-dark));
+    --fp-scroll-track: light-dark(var(--fp-scroll-track-light), var(--fp-scroll-track-dark));
+    --fp-scroll-thumb: light-dark(var(--fp-scroll-thumb-light), var(--fp-scroll-thumb-dark));
+  }
+}
+
+@supports not (color: light-dark(white, black)) {
+  @media (prefers-color-scheme: light) {
+    :root[data-theme="system"] {
+      --fp-bg: var(--fp-bg-light);
+      --fp-surface: var(--fp-surface-light);
+      --fp-sidebar: var(--fp-sidebar-light);
+      --fp-elevated: var(--fp-elevated-light);
+      --fp-border: var(--fp-border-light);
+      --fp-text: var(--fp-text-light);
+      --fp-muted: var(--fp-muted-light);
+      --fp-accent: var(--fp-accent-light);
+      --fp-accent-fg: var(--fp-accent-fg-light);
+      --fp-accent-soft: var(--fp-accent-soft-light);
+      --fp-ok: var(--fp-ok-light);
+      --fp-warn: var(--fp-warn-light);
+      --fp-danger: var(--fp-danger-light);
+    }
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--fp-bg);
+  color: var(--fp-text);
+}
+
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--fp-accent);
+  outline-offset: 2px;
+}
+
+@supports not (scrollbar-color: auto) {
+  .fp-scroll {
+    scrollbar-width: auto;
+  }
+  .fp-scroll::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .fp-scroll::-webkit-scrollbar-track {
+    background: var(--fp-scroll-track);
+  }
+  .fp-scroll::-webkit-scrollbar-thumb {
+    background: var(--fp-scroll-thumb);
+  }
+}
+
+.fp-progress {
+  appearance: none;
+  width: 100%;
+  height: 0.5rem;
+  border-radius: 9999px;
+  overflow: hidden;
+  border: 1px solid var(--fp-border);
+  background: var(--fp-elevated);
+}
+
+.fp-progress::-webkit-progress-bar {
+  background: var(--fp-elevated);
+}
+
+.fp-progress::-webkit-progress-value {
+  background: var(--fp-accent);
+  transition: width 120ms ease-out;
+}
+
+.fp-progress::-moz-progress-bar {
+  background: var(--fp-accent);
+}
+
+dialog.fp-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--fp-border);
+  border-radius: 0.75rem;
+  background: var(--fp-surface);
+  color: var(--fp-text);
+  max-width: min(32rem, calc(100vw - 2rem));
+  width: 100%;
+}
+
+dialog.fp-dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+
+@media (forced-colors: active) {
+  .fp-card,
+  dialog.fp-dialog {
+    border: 1px solid CanvasText;
+  }
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
