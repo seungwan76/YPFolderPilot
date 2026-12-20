@@ -74,7 +74,7 @@ FolderPilot/
 │   ├── services/tauriClient.ts  # 타입 안전 Tauri IPC 래퍼
 │   └── i18n/                    # ko-KR / en-US 로컬 번역 번들
 ├── rules/
-│   └── para_jd.md               # PARA-JD 하이브리드 규칙 예시 (ITCS 실사용 구조 반영)
+│   └── para_jd.md               # PARA-JD 하이브리드 규칙 예시 
 ├── docs/                        # 요구사항, ADR, 아키텍처, DB, 알고리즘, 사용자 매뉴얼
 ├── .env.example                 # 선택적 Gemini AI 환경 변수 샘플
 └── Master Prompt FolderPilot.md # 마스터 개발 프롬프트 및 변경 이력
