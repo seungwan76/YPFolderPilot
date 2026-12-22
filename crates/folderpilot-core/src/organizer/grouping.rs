@@ -12,7 +12,9 @@ use crate::{
         format_topic_folder, normalize_johnny_decimal_path, numbering_width,
         parse_managed_folder_number, sanitize_windows_name,
     },
-    scanner::{RESOURCES_FOLDER_NAME, is_resources_folder},
+    scanner::{
+        RESOURCES_FOLDER_NAME, is_generic_dump_folder, is_resources_folder, is_year_folder_name,
+    },
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -245,9 +247,19 @@ pub fn group_items(
                 (raw_key.clone(), None)
             }
         } else if use_tsy {
-            let (p_key, p_label, sub) =
-                derive_topic_and_subtopic(&raw_key, &label, class_opt);
-            let yr = extract_year_from_rfc3339(item.modified_at.as_deref());
+            // Option C (Hybrid): if a file lives inside a non-generic organized subfolder
+            // tree (`<Topic>/<SubTopic>/file`), inherit `<Topic>` as its parent topic and
+            // `<SubTopic>` as its subtopic so sibling subfolder files stay together.
+            let (p_key, p_label, sub, inherited_year) =
+                match derive_inherited_folder_topic(&item.relative_path) {
+                    Some((fk, fl, fsub, fyr)) => (fk, fl, fsub, fyr),
+                    None => {
+                        let (tk, tl, ts) =
+                            derive_topic_and_subtopic(&raw_key, &label, class_opt);
+                        (tk, tl, ts, None)
+                    }
+                };
+            let yr = inherited_year.or_else(|| extract_year_from_rfc3339(item.modified_at.as_deref()));
             let sub_clean = sanitize_windows_name(&sub);
             let composite = if let Some(ref y) = yr {
                 format!("tsy::{p_key}::{sub_clean}::{y}")
@@ -518,9 +530,11 @@ pub fn group_items(
     }
 
     // Inspect existing managed folders for Incremental number reuse (ADR-02).
+    // Track exact used numbers so high existing numbers (e.g. `98. ...`) do NOT force
+    // new folders to jump to `099`, `100`, ... (3-digit numbering).
     let mut resources_exists = false;
     let mut existing_by_label_lower: BTreeMap<String, (usize, String)> = BTreeMap::new();
-    let mut max_existing_num: usize = 0;
+    let mut used_nums: BTreeSet<usize> = BTreeSet::new();
     let mut used_folder_names_lower: BTreeSet<String> = BTreeSet::new();
     used_folder_names_lower.insert(RESOURCES_FOLDER_NAME.to_lowercase());
 
@@ -532,7 +546,7 @@ pub fn group_items(
         if options.rerun_mode == RerunMode::Incremental
             && let Some((num, lbl)) = parse_managed_folder_number(existing)
         {
-            max_existing_num = max_existing_num.max(num);
+            used_nums.insert(num);
             used_folder_names_lower.insert(existing.to_lowercase());
             existing_by_label_lower.insert(lbl.to_lowercase(), (num, existing.clone()));
         }
@@ -569,9 +583,10 @@ pub fn group_items(
                 .then_with(|| a.0.cmp(&b.0))
         });
 
-        let estimated_max = max_existing_num + surviving_buckets.len() + flat_topics.len();
+        let needed_new = surviving_buckets.len() + flat_topics.len();
+        let estimated_max = estimate_max_assigned_num(needed_new, &used_nums);
         let width = numbering_width(estimated_max);
-        let mut next_num = max_existing_num + 1;
+        let mut next_num: usize = 1;
 
         // Number surviving format buckets in canonical order (`01. PDF`, `02. Markdown`, ...).
         let mut bucket_folder_names: BTreeMap<String, (String, bool)> = BTreeMap::new();
@@ -580,8 +595,8 @@ pub fn group_items(
             if let Some((_, existing_name)) = existing_by_label_lower.get(&safe_lower) {
                 bucket_folder_names.insert(bucket_label, (existing_name.clone(), true));
             } else {
-                let desired = format_topic_folder(next_num, &bucket_label, width);
-                next_num += 1;
+                let assigned = next_available_num(&mut next_num, &mut used_nums);
+                let desired = format_topic_folder(assigned, &bucket_label, width);
                 let unique = allocate_unique_folder_name(&desired, &mut used_folder_names_lower);
                 bucket_folder_names.insert(bucket_label, (unique, false));
             }
@@ -613,8 +628,8 @@ pub fn group_items(
             if let Some((_, existing_name)) = existing_by_label_lower.get(&safe_label_lower) {
                 topic_folders.insert(key, (existing_name.clone(), true));
             } else {
-                let desired = format_topic_folder(next_num, &lbl, width);
-                next_num += 1;
+                let assigned = next_available_num(&mut next_num, &mut used_nums);
+                let desired = format_topic_folder(assigned, &lbl, width);
                 let unique = allocate_unique_folder_name(&desired, &mut used_folder_names_lower);
                 topic_folders.insert(key, (unique, false));
             }
@@ -683,9 +698,10 @@ pub fn group_items(
                 .then_with(|| a.0.cmp(&b.0))
         });
 
-        let estimated_max = max_existing_num + surviving_parents.len() + manual_topics.len();
+        let needed_new = surviving_parents.len() + manual_topics.len();
+        let estimated_max = estimate_max_assigned_num(needed_new, &used_nums);
         let width = numbering_width(estimated_max);
-        let mut next_num = max_existing_num + 1;
+        let mut next_num: usize = 1;
         let mut numbered_parents: BTreeMap<String, (String, bool)> = BTreeMap::new();
 
         for (pk, lbl) in surviving_parents {
@@ -693,8 +709,8 @@ pub fn group_items(
             if let Some((_, existing_name)) = existing_by_label_lower.get(&safe_label_lower) {
                 numbered_parents.insert(pk, (existing_name.clone(), true));
             } else {
-                let desired = format_topic_folder(next_num, &lbl, width);
-                next_num += 1;
+                let assigned = next_available_num(&mut next_num, &mut used_nums);
+                let desired = format_topic_folder(assigned, &lbl, width);
                 let unique = allocate_unique_folder_name(&desired, &mut used_folder_names_lower);
                 numbered_parents.insert(pk, (unique, false));
             }
@@ -727,8 +743,8 @@ pub fn group_items(
                 topic_folders.insert(key, (sanitize_nested_rel_path(&lbl), false));
                 continue;
             }
-            let desired = format_topic_folder(next_num, &lbl, width);
-            next_num += 1;
+            let assigned = next_available_num(&mut next_num, &mut used_nums);
+            let desired = format_topic_folder(assigned, &lbl, width);
             let unique = allocate_unique_folder_name(&desired, &mut used_folder_names_lower);
             topic_folders.insert(key, (unique, false));
         }
@@ -750,17 +766,17 @@ pub fn group_items(
                 .then_with(|| a.0.cmp(&b.0))
         });
 
-        let estimated_max = max_existing_num + surviving_topics.len();
+        let estimated_max = estimate_max_assigned_num(surviving_topics.len(), &used_nums);
         let width = numbering_width(estimated_max);
-        let mut next_num = max_existing_num + 1;
+        let mut next_num: usize = 1;
 
         for (key, label) in surviving_topics {
             let safe_label_lower = sanitize_windows_name(&label).to_lowercase();
             if let Some((_, existing_name)) = existing_by_label_lower.get(&safe_label_lower) {
                 topic_folders.insert(key, (existing_name.clone(), true));
             } else {
-                let desired = format_topic_folder(next_num, &label, width);
-                next_num += 1;
+                let assigned = next_available_num(&mut next_num, &mut used_nums);
+                let desired = format_topic_folder(assigned, &label, width);
                 let unique = allocate_unique_folder_name(&desired, &mut used_folder_names_lower);
                 topic_folders.insert(key, (unique, false));
             }
@@ -843,6 +859,7 @@ fn derive_topic_and_subtopic(
                 .filter(|kw| {
                     let t = kw.term.trim().to_lowercase();
                     t.chars().count() >= 2
+                        && !is_extension_like_term(&t)
                         && !t.chars().all(|ch| ch.is_ascii_digit())
                         && !parent_lower.contains(&t)
                         && !t.contains(&parent_lower)
@@ -853,6 +870,55 @@ fn derive_topic_and_subtopic(
         .unwrap_or_else(|| "일반".to_string());
 
     (raw_key.to_string(), label.to_string(), subtopic)
+}
+
+fn derive_inherited_folder_topic(
+    relative_path: &str,
+) -> Option<(String, String, String, Option<String>)> {
+    let normalized = relative_path.replace('\\', "/");
+    let parts: Vec<&str> = normalized
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    // Require at least `<TopDir>/<SubDir>/<file>` so single flat folders still classify normally.
+    if parts.len() < 3 {
+        return None;
+    }
+    let raw_top = parts[0].trim();
+    if raw_top.is_empty() || is_generic_dump_folder(raw_top) || is_resources_folder(raw_top) {
+        return None;
+    }
+    let clean_top = parse_managed_folder_number(raw_top)
+        .map(|(_, lbl)| lbl)
+        .unwrap_or_else(|| raw_top.to_string());
+    if clean_top.is_empty() || is_generic_dump_folder(&clean_top) {
+        return None;
+    }
+    let raw_sub = parts[1].trim();
+    let (sub_label, inherited_year) = if is_year_folder_name(raw_sub) {
+        ("일반".to_string(), Some(raw_sub.to_string()))
+    } else if raw_sub.is_empty() || is_generic_dump_folder(raw_sub) {
+        ("일반".to_string(), None)
+    } else {
+        let maybe_yr = parts
+            .get(2)
+            .copied()
+            .filter(|s| is_year_folder_name(s))
+            .map(str::to_string);
+        (raw_sub.to_string(), maybe_yr)
+    };
+    let slug: String = clean_top
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let key = format!("folder::{}", slug.trim_matches('_'));
+    Some((key, clean_top, sub_label, inherited_year))
 }
 
 fn title_case_subtopic(raw: &str) -> String {
@@ -866,4 +932,80 @@ fn title_case_subtopic(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+fn next_available_num(candidate: &mut usize, used: &mut BTreeSet<usize>) -> usize {
+    while used.contains(candidate) {
+        *candidate += 1;
+    }
+    let chosen = *candidate;
+    used.insert(chosen);
+    *candidate += 1;
+    chosen
+}
+
+fn estimate_max_assigned_num(needed_new: usize, used_nums: &BTreeSet<usize>) -> usize {
+    let mut cursor = 1usize;
+    let mut max_num = 0usize;
+    for _ in 0..needed_new {
+        while used_nums.contains(&cursor) {
+            cursor += 1;
+        }
+        max_num = cursor;
+        cursor += 1;
+    }
+    max_num
+}
+
+fn is_extension_like_term(term: &str) -> bool {
+    let t = term.trim().to_ascii_lowercase();
+    if t.starts_with('.') {
+        return true;
+    }
+    matches!(
+        t.as_str(),
+        "pdf"
+            | "doc"
+            | "docx"
+            | "hwp"
+            | "hwpx"
+            | "xls"
+            | "xlsx"
+            | "csv"
+            | "ppt"
+            | "pptx"
+            | "txt"
+            | "md"
+            | "markdown"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "bmp"
+            | "webp"
+            | "svg"
+            | "heic"
+            | "heif"
+            | "tif"
+            | "tiff"
+            | "mp4"
+            | "mov"
+            | "avi"
+            | "mkv"
+            | "mp3"
+            | "wav"
+            | "zip"
+            | "7z"
+            | "rar"
+            | "tar"
+            | "gz"
+            | "exe"
+            | "msi"
+            | "json"
+            | "yaml"
+            | "yml"
+            | "xml"
+            | "html"
+            | "htm"
+    )
 }

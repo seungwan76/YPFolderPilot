@@ -577,3 +577,140 @@ fn enforces_max_top_level_topics_cap() {
         Some("TOPIC_LIMIT_EXCEEDED")
     );
 }
+
+#[test]
+fn gap_fills_numbering_despite_high_existing_folder_and_skips_extension_subtopics() {
+    use folderpilot_core::models::KeywordMatch;
+
+    let mut d1 = make_file("g1", "shot1.png", "shot1.png", 0);
+    d1.modified_at = Some("2026-02-01T00:00:00Z".to_string());
+    let mut d2 = make_file("g2", "shot2.png", "shot2.png", 0);
+    d2.modified_at = Some("2026-02-02T00:00:00Z".to_string());
+
+    let mut r1 = make_file("g3", "plan1.pdf", "plan1.pdf", 0);
+    r1.modified_at = Some("2026-03-01T00:00:00Z".to_string());
+    let mut r2 = make_file("g4", "plan2.pdf", "plan2.pdf", 0);
+    r2.modified_at = Some("2026-03-02T00:00:00Z".to_string());
+
+    let mut c1 = make_class(
+        "g1",
+        Some("design_media"),
+        Some("디자인 및 미디어"),
+        0.85,
+        ConfidenceTier::High,
+    );
+    c1.evidence.matched_keywords.push(KeywordMatch {
+        term: ".png".to_string(),
+        field: "extension".to_string(),
+        contribution: 0.9,
+    });
+    let mut c2 = make_class(
+        "g2",
+        Some("design_media"),
+        Some("디자인 및 미디어"),
+        0.85,
+        ConfidenceTier::High,
+    );
+    c2.evidence.matched_keywords.push(KeywordMatch {
+        term: "png".to_string(),
+        field: "extension".to_string(),
+        contribution: 0.9,
+    });
+
+    let items = vec![d1, d2, r1, r2];
+    let classes = vec![
+        c1,
+        c2,
+        make_class(
+            "g3",
+            Some("reports"),
+            Some("보고서 및 기획"),
+            0.9,
+            ConfidenceTier::High,
+        ),
+        make_class(
+            "g4",
+            Some("reports"),
+            Some("보고서 및 기획"),
+            0.9,
+            ConfidenceTier::High,
+        ),
+    ];
+
+    let opts = PlanningOptions {
+        group_by_format: false,
+        topic_subtopic_year_mode: true,
+        min_group_size: 2,
+        existing_managed_folders: vec!["00. Resources".to_string(), "98. Archive".to_string()],
+        ..Default::default()
+    };
+    let plan = build_organization_plan("sc_gap", r"C:\Root", &items, &classes, &[], &opts);
+    let target_for = |src: &str| {
+        plan.items
+            .iter()
+            .find(|i| i.source_rel_path == src)
+            .map(|i| i.target_rel_path.as_str())
+    };
+
+    // Despite existing `98. Archive`, new folders MUST start at `01.`, `02.` (2-digit width),
+    // and `.png` / `png` must NOT become the subtopic folder name.
+    assert_eq!(
+        target_for("shot1.png"),
+        Some("01. 디자인 및 미디어/일반/2026/shot1.png")
+    );
+    assert_eq!(
+        target_for("plan1.pdf"),
+        Some("02. 보고서 및 기획/일반/2026/plan1.pdf")
+    );
+}
+
+#[test]
+fn option_c_inherits_parent_topic_and_subtopic_for_organized_subfolders() {
+    let mut a = make_file("oc1", "프로젝트A/기획/a.pdf", "a.pdf", 2);
+    a.modified_at = Some("2025-05-01T00:00:00Z".to_string());
+    let mut b = make_file("oc2", "프로젝트A/설계/b.docx", "b.docx", 2);
+    b.modified_at = Some("2026-08-12T00:00:00Z".to_string());
+    let mut c = make_file("oc3", "Downloads/misc/c.pdf", "c.pdf", 2);
+    c.modified_at = Some("2026-01-10T00:00:00Z".to_string());
+    let mut d = make_file("oc4", "Downloads/other/d.pdf", "d.pdf", 2);
+    d.modified_at = Some("2026-01-11T00:00:00Z".to_string());
+
+    // Even though classifier gave a.pdf and b.docx DIFFERENT topics,
+    // both live under organized non-generic `프로젝트A/<subDir>/...` so they must
+    // stay grouped under the SAME `01. 프로젝트A/` parent folder.
+    let items = vec![a, b, c, d];
+    let classes = vec![
+        make_class("oc1", Some("reports"), Some("보고서"), 0.9, ConfidenceTier::High),
+        make_class("oc2", Some("design"), Some("설계도"), 0.9, ConfidenceTier::High),
+        make_class("oc3", Some("finance"), Some("재무"), 0.9, ConfidenceTier::High),
+        make_class("oc4", Some("finance"), Some("재무"), 0.9, ConfidenceTier::High),
+    ];
+
+    let opts = PlanningOptions {
+        group_by_format: false,
+        topic_subtopic_year_mode: true,
+        min_group_size: 2,
+        ..Default::default()
+    };
+    let plan = build_organization_plan("sc_oc", r"C:\Root", &items, &classes, &[], &opts);
+    let target_for = |src: &str| {
+        plan.items
+            .iter()
+            .find(|i| i.source_rel_path == src)
+            .map(|i| i.target_rel_path.as_str())
+    };
+
+    assert_eq!(
+        target_for("프로젝트A/기획/a.pdf"),
+        Some("02. 프로젝트A/기획/2025/a.pdf")
+    );
+    assert_eq!(
+        target_for("프로젝트A/설계/b.docx"),
+        Some("02. 프로젝트A/설계/2026/b.docx")
+    );
+    // Generic dump folder (`Downloads`) is NOT inherited and classifies normally by topic.
+    assert_eq!(
+        target_for("Downloads/misc/c.pdf"),
+        Some("01. 재무/일반/2026/c.pdf")
+    );
+}

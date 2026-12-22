@@ -321,6 +321,15 @@ pub fn classify_items_with_rules(
         }
     }
 
+    // Stage 0.5: Corpus-wide recurring filename keyword consolidation (non-direct mode).
+    // Ensures files sharing a strong specific keyword anywhere in their filename (e.g. `업무리스트`)
+    // are grouped under the same top-level folder with secondary keywords as subfolders.
+    let keyword_groups = if !direct_taxonomy_mode {
+        compute_keyword_groups(&eligible, &active_prefix_for)
+    } else {
+        BTreeMap::new()
+    };
+
     // Stage 2: TF-IDF vectors + Unsupervised clustering for items without High taxonomy match.
     let tfidf_vectors = build_tfidf_vectors(&combined_docs);
     let mut unmatched_candidates: Vec<ClusterCandidate<'_>> = Vec::new();
@@ -328,7 +337,7 @@ pub fn classify_items_with_rules(
         let is_high_tax = tax
             .as_ref()
             .is_some_and(|c| c.score >= config.thresholds.high);
-        if !is_high_tax {
+        if !is_high_tax && !keyword_groups.contains_key(&idx) {
             unmatched_candidates.push(ClusterCandidate {
                 global_idx: idx,
                 stem_key: &stem_keys[idx],
@@ -457,6 +466,44 @@ pub fn classify_items_with_rules(
                     decision_reason: format!(
                         "Grouped by leading format prefix '{}' ({})",
                         fam.matched_token, fam.label
+                    ),
+                    suggested_filename: None,
+                },
+                classified_at: now.clone(),
+            });
+            continue;
+        }
+
+        if !direct_taxonomy_mode && let Some(kwg) = keyword_groups.get(&idx) {
+            let mut matched_keywords = vec![KeywordMatch {
+                term: kwg.keyword.clone(),
+                field: "filename_keyword".to_string(),
+                contribution: 0.88,
+            }];
+            if let Some(ref sub) = kwg.sub_keyword {
+                matched_keywords.push(KeywordMatch {
+                    term: sub.clone(),
+                    field: "filename_subkeyword".to_string(),
+                    contribution: 0.70,
+                });
+            }
+            results.push(ClassificationResult {
+                id: format!("cl_{}", Uuid::now_v7()),
+                session_id: session_id.to_string(),
+                file_meta_id: inp.item.id.clone(),
+                topic_key: Some(kwg.topic_key.clone()),
+                topic_label: Some(kwg.label.clone()),
+                confidence_score: 0.88,
+                confidence_tier: ConfidenceTier::High,
+                classifier_source: ClassifierSource::LocalHybrid,
+                evidence: ClassificationEvidence {
+                    source: ClassifierSource::LocalHybrid,
+                    matched_keywords,
+                    similar_items: Vec::new(),
+                    extraction_status: inp.extraction_status.as_db_str().to_string(),
+                    decision_reason: format!(
+                        "Consolidated by recurring filename keyword '{}' ({} files)",
+                        kwg.label, kwg.group_size
                     ),
                     suggested_filename: None,
                 },
@@ -769,5 +816,222 @@ fn sibling_paths(
         .filter(|&&i| i != self_idx)
         .take(5)
         .map(|&i| eligible[i].item.relative_path.clone())
+        .collect()
+}
+
+struct KeywordGroupAssignment {
+    topic_key: String,
+    label: String,
+    keyword: String,
+    sub_keyword: Option<String>,
+    group_size: usize,
+}
+
+/// Detects recurring meaningful filename keywords (Hangul >= 3 chars or ASCII >= 4 chars)
+/// anywhere in the filename stem and consolidates matching files under a single top-level topic.
+fn compute_keyword_groups<'a>(
+    eligible: &[&ClassificationInput],
+    active_prefix_for: &(impl Fn(usize) -> Option<&'a PrefixFamily> + 'a),
+) -> BTreeMap<usize, KeywordGroupAssignment> {
+    let mut per_doc_tokens: Vec<Vec<String>> = Vec::with_capacity(eligible.len());
+    let mut per_doc_stems: Vec<String> = Vec::with_capacity(eligible.len());
+    let mut df: BTreeMap<String, usize> = BTreeMap::new();
+
+    for (idx, inp) in eligible.iter().enumerate() {
+        if inp.item.entry_type != EntryType::File || active_prefix_for(idx).is_some() {
+            per_doc_tokens.push(Vec::new());
+            per_doc_stems.push(String::new());
+            continue;
+        }
+        let stem = file_stem_for_tokens(&inp.item.name, inp.item.entry_type);
+        let stem_lower = stem.to_lowercase();
+        let tokens = tokenize_weighted(stem);
+        let mut unique_terms: Vec<String> = tokens
+            .keys()
+            .filter(|t| is_consolidatable_keyword(t))
+            .cloned()
+            .collect();
+        unique_terms.sort();
+        unique_terms.dedup();
+        for term in &unique_terms {
+            *df.entry(term.clone()).or_insert(0) += 1;
+        }
+        per_doc_tokens.push(unique_terms);
+        per_doc_stems.push(stem_lower);
+    }
+
+    // Also credit compound Hangul stems containing a recurring keyword (e.g. `주간업무리스트` -> `업무리스트`).
+    let recurring_hangul: Vec<String> = df
+        .iter()
+        .filter_map(|(term, &cnt)| {
+            if cnt >= 2 && is_hangul_only(term) && term.chars().count() >= 3 {
+                Some(term.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let mut adjusted_df: BTreeMap<String, usize> = BTreeMap::new();
+    let mut doc_candidates: Vec<Vec<String>> = Vec::with_capacity(eligible.len());
+    for (idx, tokens) in per_doc_tokens.iter().enumerate() {
+        let stem_lower = &per_doc_stems[idx];
+        if stem_lower.is_empty() {
+            doc_candidates.push(Vec::new());
+            continue;
+        }
+        let mut cands: Vec<String> = tokens
+            .iter()
+            .filter(|t| df.get(*t).copied().unwrap_or(0) >= 2)
+            .cloned()
+            .collect();
+        for kw in &recurring_hangul {
+            if stem_lower.contains(kw.as_str()) && !cands.iter().any(|c| c == kw) {
+                cands.push(kw.clone());
+            }
+        }
+        for c in &cands {
+            *adjusted_df.entry(c.clone()).or_insert(0) += 1;
+        }
+        doc_candidates.push(cands);
+    }
+
+    let score_term = |term: &str| -> f64 {
+        let count = adjusted_df.get(term).copied().unwrap_or(0) as f64;
+        let char_len = (term.chars().count() as f64).min(8.0);
+        let lang_boost = if is_hangul_only(term) { 1.15 } else { 1.0 };
+        count * char_len * lang_boost
+    };
+
+    // Pick single highest-scoring recurring keyword per file.
+    let mut chosen_by_doc: Vec<Option<String>> = vec![None; eligible.len()];
+    let mut final_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, cands) in doc_candidates.iter().enumerate() {
+        if let Some(best) = cands.iter().max_by(|a, b| {
+            score_term(a)
+                .total_cmp(&score_term(b))
+                .then_with(|| a.chars().count().cmp(&b.chars().count()))
+                .then_with(|| b.cmp(a))
+        }) {
+            *final_counts.entry(best.clone()).or_insert(0) += 1;
+            chosen_by_doc[idx] = Some(best.clone());
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    for (idx, chosen_opt) in chosen_by_doc.into_iter().enumerate() {
+        let Some(kw) = chosen_opt else {
+            continue;
+        };
+        let group_size = final_counts.get(&kw).copied().unwrap_or(0);
+        if group_size < 2 {
+            continue;
+        }
+        // Derive a distinguishing secondary filename keyword for the Level 2 subfolder.
+        let sub_keyword = per_doc_tokens[idx]
+            .iter()
+            .filter(|t| {
+                let low = t.to_lowercase();
+                low != kw && !kw.contains(&low) && !low.contains(&kw)
+            })
+            .max_by(|a, b| a.chars().count().cmp(&b.chars().count()).then_with(|| b.cmp(a)))
+            .cloned();
+
+        let label = title_case_keyword(&kw);
+        let topic_key = format!("kwgroup::{}", slug_keyword(&kw));
+        out.insert(
+            idx,
+            KeywordGroupAssignment {
+                topic_key,
+                label,
+                keyword: kw,
+                sub_keyword,
+                group_size,
+            },
+        );
+    }
+
+    out
+}
+
+fn is_hangul_only(term: &str) -> bool {
+    !term.is_empty() && term.chars().all(|c| ('가'..='힣').contains(&c))
+}
+
+fn is_consolidatable_keyword(term: &str) -> bool {
+    let t = term.trim().to_lowercase();
+    if t.is_empty() || t.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    if t.starts_with('v') && t[1..].chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return false;
+    }
+    let char_count = t.chars().count();
+    let min_len = if t.is_ascii() { 4 } else { 3 };
+    if char_count < min_len {
+        return false;
+    }
+    !matches!(
+        t.as_str(),
+        "보고서"
+            | "계획서"
+            | "제안서"
+            | "검토서"
+            | "결과서"
+            | "회의록"
+            | "회의자료"
+            | "최종본"
+            | "수정본"
+            | "복사본"
+            | "스캔본"
+            | "자료모음"
+            | "다운로드"
+            | "바탕화면"
+            | "새폴더"
+            | "미분류"
+            | "업무자료"
+            | "임시파일"
+            | "report"
+            | "final"
+            | "draft"
+            | "copy"
+            | "backup"
+            | "temp"
+            | "file"
+            | "files"
+            | "docs"
+            | "document"
+            | "documents"
+            | "sample"
+            | "template"
+            | "list"
+            | "data"
+            | "info"
+            | "note"
+            | "notes"
+            | "test"
+            | "update"
+            | "version"
+            | "review"
+            | "summary"
+    )
+}
+
+fn title_case_keyword(raw: &str) -> String {
+    if raw.is_ascii() {
+        let mut chars = raw.chars();
+        match chars.next() {
+            Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+            None => String::new(),
+        }
+    } else {
+        raw.to_string()
+    }
+}
+
+fn slug_keyword(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
         .collect()
 }

@@ -1778,11 +1778,67 @@ The application must not require Rust, Node.js, npm, pnpm, or development tools 
   - `src-tauri/src/commands/analysis.rs`: 규칙 파일의 `max_top_level_topics`를 우선 적용하고 없으면 앱 설정값을 사용.
   - `src/pages/SettingsPage.tsx` / `src/types/ipc.ts` / `src/i18n/ko.ts`·`en.ts` / `src/App.tsx`: `최상위 분류 주제 수 제한` 입력 필드 및 유효성 검사(1 이상 정수 또는 빈칸=제한 없음) 추가.
 
-## 22.9 Verification & Release Artifacts (2026-12-22)
+## 22.9 Sequential Gap-Fill Numbering & Extension Subtopic Filter
+
+- **원인:** 루트 폴더에 기존 `98. ...`처럼 높은 숫자로 시작하는 폴더가 있으면 `validate_root()`가 이를 `existing_managed_folders`로 인식하여 `max_existing_num + 1 = 99`부터 번호를 부여하고, `estimated_max >= 100`이 되어 3자리(`099`, `100`, `101`...)로 뛰는 현상이 발생했다.
+- **구현 (`crates/folderpilot-core/src/organizer/grouping.rs`):**
+  - `used_nums` 집합으로 기존 사용 번호만 건너뛰고 `1`부터 빈 번호를 순차 부여하는 `next_available_num` 및 `estimate_max_assigned_num`을 도입(`group_by_format`, `topic_subtopic_year_mode`, 레거시 플랫 모드 모두 적용).
+  - `derive_topic_and_subtopic`에 `is_extension_like_term` 필터를 추가해 `.png`, `png`, `.pdf`, `docx` 등 파일 확장자 키워드가 서브 주제 폴더명으로 선택되지 않고 의미 있는 보조 키워드 또는 `일반`으로 폴백하도록 개선.
+
+## 22.10 Existing Similar Structure Preservation (Option C — Hybrid)
+
+- **배경:** 기본 내장 규칙(`주제별 → 서브 주제별 → 연도별`)과 유사한 기존 폴더 구조가 있을 때, 하위 폴더의 자료들이 서로 다른 주제로 흩어지지 않고 같은 폴더 아래에 유지·정렬되도록 **방안 C(혼합)**를 적용했다.
+- **구현 내용:**
+  - `crates/folderpilot-core/src/scanner/unit_detector.rs`: `is_year_folder_name` (`1900..=2100` 4자리 연도) 및 `has_year_organized_structure` (`<Topic>/<YYYY>` 또는 `<Topic>/<SubTopic>/<YYYY>` 감지, 범용 덤프 폴더 제외) 추가.
+  - `crates/folderpilot-core/src/scanner/directory.rs`: `SmartUnit` 모드에서 `has_year_organized_structure`가 참인 폴더를 `subtree_has_mixed_prefix_files`보다 먼저 **`AtomicFolder`**로 보존(방안 A).
+  - `crates/folderpilot-core/src/organizer/grouping.rs`: `topic_subtopic_year_mode`에서 범용 덤프 폴더가 아닌 `<상위주제>/<서브주제>/파일` 구조의 파일은 **`derive_inherited_folder_topic`**을 통해 `<상위주제>`(선두 번호 제거)와 `<서브주제>`를 공통 상속하고 연도(`YYYY`)만 정렬(방안 B).
+
+## 22.11 Stage 0.5 Corpus-Wide Filename Keyword Consolidation
+
+- **배경:** `영업팀_업무리스트_회의록.docx`, `보안점검_업무리스트_보고서.pdf`, `개발팀_업무리스트_v1.xlsx`, `주간업무리스트.xlsx`처럼 동일한 핵심 키워드(`업무리스트`)를 공유하는 파일들이 개별 Taxonomy 단어(`회의록`, `보고서`, `보안점검`)에 먼저 걸려 서로 다른 최상위 폴더로 흩어지는 문제를 해결했다.
+- **구현 (`crates/folderpilot-core/src/classifier/mod.rs`):**
+  - `compute_keyword_groups`: 코퍼스 전체 파일명에서 한글 3자 이상 / 영문 4자 이상(불용어·확장자·숫자·버전 제외)의 반복 키워드(`DF >= 2`)를 탐색하고, 복합명사 부분 문자열 일치(`주간업무리스트` → `업무리스트`)까지 반영.
+  - 특이도 가중치 점수(`DF * min(len, 8) * hangul_boost`)가 가장 높은 대표 키워드를 최상위 주제(`kwgroup::<slug>`)로 고정해 동일 폴더 아래로 통합하고, 나머지 최우선 보조 파일명 토큰을 `filename_subkeyword`로 전달해 Level 2 서브 폴더 + Level 3 연도(`YYYY`)로 자동 분류.
+  - `.md` 고속 규칙, 표준 규격 접두사(`IEEE`/`KEPIC`/`ISO` 등), Option C 보존 폴더는 기존 우선순위를 그대로 유지.
+
+## 22.12 Verification & Release Artifacts (2026-12-22)
 
 - **검증 통과:**
-  - `pnpm lint` (`--max-warnings 0`), `pnpm typecheck` 통과.
-  - `cargo test -p folderpilot-core` 전체 **63/63 통과** (신규 `enforces_max_top_level_topics_cap` 포함).
+  - `cargo test -p folderpilot-core --test classifier_golden -- consolidates_recurring_korean_filename_keyword_with_subfolders` 통과.
+  - `cargo test -p folderpilot-core --test planning_invariants` **9/9 통과**.
 - **빌드 산출물 (`pnpm build:win`):**
-  - 실행 파일: `target/release/YPFolderPilot.exe` (**19,218,944 bytes**)
-  - 설치 프로그램: `target/release/bundle/nsis/FolderPilot_0.1.0_x64-setup.exe` (**5,179,669 bytes**)
+  - 실행 파일: `target/release/YPFolderPilot.exe` (**19,301,376 bytes**)
+  - 설치 프로그램: `target/release/bundle/nsis/FolderPilot_0.1.0_x64-setup.exe` (**5,196,422 bytes**)
+
+---
+
+# 23. Final Classification Algorithm Summary (2026-12-22)
+
+본 절은 2026-12-22 기준 최종 확정·빌드된 **YPFolderPilot**의 전체 분류 및 폴더 배치 알고리즘을 단일 기준으로 요약한다.
+
+## 23.1 End-to-End Pipeline
+
+1. **기존 구조 판별 (`scanner/unit_detector.rs`, `scanner/directory.rs` — Option C):**
+   - 프로젝트 마커 폴더 및 이미 `<주제>/<YYYY>` 또는 `<주제>/<서브주제>/<YYYY>` 구조를 갖춘 폴더는 `AtomicFolder`로 보존(`has_year_organized_structure`).
+   - 범용 덤프 폴더(`Downloads`, `새 폴더`, `00. Resources` 등)가 아닌 `<상위주제>/<서브주제>/파일` 구조의 파일은 `grouping.rs::derive_inherited_folder_topic`을 통해 상위 주제·서브 주제를 공통 상속하고 연도(`YYYY`)만 정렬.
+2. **사용자 `.md` 고속 규칙 (`classifier/rules_md.rs` — 선택 시 최우선):**
+   - `[MACHINE_READABLE_RULES]`를 순차 검사해 첫 일치 항목을 즉시 라우팅하며 `{mtime.year}`, `{mtime.month}`, `{exif.year}`, `{exif.month}`, `{exif.day}`, `{exif.time}`, `{orig_name}` 템플릿 치환.
+3. **Stage 0 — 표준 규격 / 코드 접두사 통합 (`classifier/prefix.rs`):**
+   - `IEEE`, `KEPIC`(`ENB`/`END`/`ENE`/`EME`/`QAP`), `IEC`, `ISO` 등 표준 규격 및 반복 대문자 코드 접두사 통합.
+4. **Stage 0.5 — 코퍼스 파일명 핵심 키워드 통합 (`classifier/mod.rs::compute_keyword_groups`):**
+   - 기본 내장 모드(`!direct_taxonomy_mode`)에서 전체 파일명의 반복 키워드(`DF >= 2`, 한글 3자 이상 / 영문 4자 이상, 불용어·확장자·숫자·버전 제외)와 복합명사 부분 문자열 일치(`주간업무리스트` → `업무리스트`) 탐지.
+   - 점수(`DF * min(len, 8) * hangul_boost`)가 가장 높은 대표 키워드로 최상위 주제를 단일화(`kwgroup::<slug>`)하고, 나머지 최우선 보조 키워드를 `filename_subkeyword`로 넘겨 Level 2 서브 폴더로 분리.
+5. **Stage 1 — Taxonomy 매칭 (`classifier/taxonomy.rs`, `classifier/rules_md.rs`):**
+   - 23개 내장 Seed Taxonomy 또는 사용자 `[MACHINE_READABLE_TAXONOMY]`를 파일명(3.0)·제목(2.5)·상위 폴더(1.5)·본문(1.0) 가중치로 매칭.
+   - 하위 폴더의 `연도별`, `{연도}`, `{year}`, `{YYYY}`, `YYYY`는 `{mtime.year}`로 정규화되며, 내용 기반 분류 결과에도 `interpolate_target_template`을 적용해 실제 연도 폴더로 결합.
+6. **Stage 2a — TF-IDF 코사인 유사도 & Same-Stem 클러스터링 (`classifier/tfidf.rs`, `classifier/similarity.rs`):**
+   - 미분류 항목의 동일 파일명 줄기(same-stem) 및 코사인 유사도 기반 클러스터링.
+7. **Stage 2b — 순수 Rust 내장 LDA + NTM 앙상블 토픽 모델링 (`classifier/topic_model.rs`):**
+   - `ClassificationConfig::use_topic_modeling = true`(기본 ON)로 남은 미분류 문서에 대해 **LDA(Collapsed Gibbs Sampling, 35회)** + **NTM(ProdLDA 스타일 softmax 오토인코더, 25 epoch)**을 고정 시드 `SplitMix64`로 결정론적 실행.
+   - 코사인 유사도로 토픽을 정렬한 뒤 `0.5 * theta_lda + 0.5 * theta_ntm`으로 융합(`>= 0.45`, 문서 `>= 2`). `direct_taxonomy_mode`에서는 선언된 decimal 폴더에 정렬하고 미매칭 시 `unnumbered_fallback_folder` 유지.
+8. **최종 폴더 배치 & 안전 가드 (`organizer/grouping.rs`):**
+   - **기본 3단계 계층 (`topic_subtopic_year_mode`):** `<NN>. <주제>/<서브 주제>/<YYYY>/` (확장자 형태 서브 주제 제외, `min_group_size` 상위 주제 단위 판정).
+   - **빈 번호 순차 채우기(Gap-fill):** `used_nums`로 사용 중인 번호만 건너뛰고 `01.`, `02.`, ... 순으로 2자리 번호 유지.
+   - **최상위 주제 수 제한 (`max_top_level_topics`):** 기본 내장 모드 및 사용자 규칙 모드 모두에서 파일 수 내림차순 상위 `N`개 주제만 유지, 초과 자동 분류 항목은 `TOPIC_LIMIT_EXCEEDED` 경고와 함께 폴백 폴더로 이동(수동 오버라이드 보호).
+   - **규칙별 미번호 폴백:** `direct_taxonomy_mode`에서 미번호 항목은 `unnumbered_fallback_folder` → `fallback_folder` → `30. Resources/99. Etc` 순으로 이동하여 중복 decimal 충돌 방지.
+   - **선택적 Gemini AI 보조 분류:** `.env`에 유효한 `GEMINI_API_KEY`가 있고 사용자가 동의한 경우에만 불확실 항목의 파일명과 상위 키워드(최대 10개) 전송.

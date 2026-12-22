@@ -1248,3 +1248,101 @@ fn applies_office_rules_content_classification_with_year_end_to_end()
     );
     Ok(())
 }
+
+#[test]
+fn consolidates_recurring_korean_filename_keyword_with_subfolders()
+-> Result<(), Box<dyn std::error::Error>> {
+    use folderpilot_core::{
+        classifier::classify_items_with_rules,
+        models::PlanningOptions,
+        organizer::build_organization_plan,
+    };
+
+    let mut f1 = make_input(
+        "k1",
+        "2025_영업팀_업무리스트_회의록.docx",
+        Some("docx"),
+        None,
+        Some("회의 안건 내용"),
+        ExtractionStatus::Ok,
+    );
+    f1.item.modified_at = Some("2025-04-10T00:00:00Z".to_string());
+
+    let mut f2 = make_input(
+        "k2",
+        "2026_보안점검_업무리스트_보고서.pdf",
+        Some("pdf"),
+        None,
+        Some("보안 점검 보고서 내용"),
+        ExtractionStatus::Ok,
+    );
+    f2.item.modified_at = Some("2026-02-15T00:00:00Z".to_string());
+
+    let mut f3 = make_input(
+        "k3",
+        "개발팀_업무리스트_v1.xlsx",
+        Some("xlsx"),
+        None,
+        None,
+        ExtractionStatus::Unsupported,
+    );
+    f3.item.modified_at = Some("2026-06-01T00:00:00Z".to_string());
+
+    let mut f4 = make_input(
+        "k4",
+        "주간업무리스트.xlsx",
+        Some("xlsx"),
+        None,
+        None,
+        ExtractionStatus::Unsupported,
+    );
+    f4.item.modified_at = Some("2026-06-05T00:00:00Z".to_string());
+
+    let inputs = vec![f1, f2, f3, f4];
+    let taxonomy = SeedTaxonomy::load_default()?;
+    let classes = classify_items_with_rules(
+        "job_kw",
+        "sc_kw",
+        &inputs,
+        &ClassificationConfig {
+            prefer_korean_labels: true,
+            ..Default::default()
+        },
+        &taxonomy,
+        None,
+        &CancelToken::new(),
+        &NoopProgressSink,
+    );
+
+    let items: Vec<ScannedItem> = inputs.iter().map(|i| i.item.clone()).collect();
+    let plan = build_organization_plan(
+        "sc_kw",
+        r"C:\Temp",
+        &items,
+        &classes,
+        &[],
+        &PlanningOptions {
+            group_by_format: false,
+            topic_subtopic_year_mode: true,
+            min_group_size: 2,
+            ..Default::default()
+        },
+    );
+
+    // All 4 files MUST share the exact same top-level folder `01. 업무리스트/`
+    // despite containing `회의록`, `보고서`, `보안점검`, `개발팀`, `주간`!
+    let mut top_dirs = std::collections::BTreeSet::new();
+    for item in &plan.items {
+        if item.op_type == folderpilot_core::models::PlanOpType::MoveFile {
+            let top = item.target_rel_path.split('/').next().unwrap_or("");
+            top_dirs.insert(top.to_string());
+            assert!(
+                item.target_rel_path.starts_with("01. 업무리스트/"),
+                "expected '01. 업무리스트/...' but got '{}'",
+                item.target_rel_path
+            );
+        }
+    }
+    assert_eq!(top_dirs.len(), 1);
+    Ok(())
+}

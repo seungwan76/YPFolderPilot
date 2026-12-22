@@ -103,6 +103,66 @@ pub fn is_generic_dump_folder(name: &str) -> bool {
     GENERIC_DUMP_DIRS.contains(&lower.as_str())
 }
 
+/// Returns `true` if `name` is a 4-digit calendar year folder name (`1900..=2100`).
+#[must_use]
+pub fn is_year_folder_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.len() == 4
+        && trimmed.chars().all(|c| c.is_ascii_digit())
+        && trimmed
+            .parse::<u16>()
+            .is_ok_and(|y| (1900..=2100).contains(&y))
+}
+
+/// Returns `true` if `dir` already follows a year-organized structure similar to the
+/// built-in 3-level hierarchy (`<Topic>/<YYYY>/` or `<Topic>/<SubTopic>/<YYYY>/`).
+///
+/// Generic dump folders (`Downloads`, `새 폴더`, `자료모음`, etc.) always return `false`.
+#[must_use]
+pub fn has_year_organized_structure(dir: &Path) -> bool {
+    let dir_name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if is_generic_dump_folder(&dir_name) {
+        return false;
+    }
+
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || is_protected_system_name(&name) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() || ft.is_symlink() {
+            continue;
+        }
+        if is_year_folder_name(&name) {
+            return true;
+        }
+        if !is_generic_dump_folder(&name)
+            && let Ok(sub_entries) = std::fs::read_dir(entry.path())
+        {
+            for sub in sub_entries.flatten() {
+                let sub_name = sub.file_name().to_string_lossy().into_owned();
+                if is_year_folder_name(&sub_name)
+                    && let Ok(sub_ft) = sub.file_type()
+                    && sub_ft.is_dir()
+                    && !sub_ft.is_symlink()
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` if `dir` appears to be an already-organized folder containing
 /// at least one non-hidden subdirectory (e.g. `이력서/삼성/`, `이력서/현대/`).
 ///

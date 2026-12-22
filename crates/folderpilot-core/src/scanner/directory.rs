@@ -11,8 +11,8 @@ use crate::{
     },
     platform::{FileSystem, RootGuard, windows},
     scanner::unit_detector::{
-        detect_project_markers, has_organized_subfolders, is_managed_folder,
-        is_managed_topic_folder, is_protected_system_name, is_resources_folder,
+        detect_project_markers, has_organized_subfolders, has_year_organized_structure,
+        is_managed_folder, is_managed_topic_folder, is_protected_system_name, is_resources_folder,
         matches_exclude_pattern, subtree_has_mixed_prefix_files,
     },
     utc_now_rfc3339,
@@ -576,6 +576,14 @@ fn classify_regular_dir(
                     MoveUnitRole::AtomicFolder,
                     ScanStatus::Ok,
                     Some(format!("project markers: {}", markers.join(", "))),
+                    true,
+                )
+            } else if has_year_organized_structure(dir_path) {
+                (
+                    EntryType::Dir,
+                    MoveUnitRole::AtomicFolder,
+                    ScanStatus::Ok,
+                    Some("year-organized folder structure preserved".to_string()),
                     true,
                 )
             } else if subtree_has_mixed_prefix_files(dir_path, 6) {
