@@ -120,6 +120,10 @@ export const ko = {
     rulesMdSaveSample: "예시 .md 저장",
     rulesMdClear: "기본값 복원",
     rulesMdSampleSaved: "예시 규칙 파일이 저장되었습니다",
+    maxTopLevelTopicsLabel: "최상위 분류 주제 수 제한",
+    maxTopLevelTopicsHint: "비워두면 제한 없이 분류합니다. 숫자를 입력하면 파일 수가 많은 상위 주제만 유지하고 나머지는 폴백 폴더(00. Resources 등)로 보냅니다.",
+    maxTopLevelTopicsPlaceholder: "제한 없음",
+    maxTopLevelTopicsError: "최상위 주제 수 제한은 1 이상의 정수여야 합니다.",
   },
   placeholders: {
     analysisTitle: "분류 분석",
@@ -188,6 +192,10 @@ export const ko = {
     customEmptyTag: "비어 있음 — 파일 이동 대기",
     resourcesLabel: "00. Resources",
     duplicateFolderError: "이미 같은 이름의 폴더가 있습니다.",
+    searchPlaceholder: "파일명/패턴 검색 (예: 이력서, *.pdf)",
+    searchClear: "검색 지우기",
+    searchAllGroups: "전체 그룹에서 검색",
+    searchResultCount: "검색 결과",
   },
   history: {
     title: "작업 이력 및 복구",

@@ -199,7 +199,8 @@ impl AiClassifierProvider for GeminiAiProvider {
                     "\nUSER CUSTOM ORGANIZATION RULES (highest priority — ALWAYS format Johnny.Decimal \
                      folder names as `NN. Name`, e.g. `20. Areas/21. Finance_Tax`, NOT `20_Areas`. \
                      Every organized folder MUST have a Johnny.Decimal prefix; if none applies, \
-                     use `30. Resources/99. Etc`):\n{s}\n"
+                     use the rule file's `unnumbered_fallback_folder`/`fallback_folder` \
+                     (default `30. Resources/99. Etc` only when unspecified)):\n{s}\n"
                 )
             })
             .unwrap_or_default();

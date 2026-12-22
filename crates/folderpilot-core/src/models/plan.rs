@@ -208,8 +208,17 @@ pub struct PlanningOptions {
     pub custom_format_rules: Vec<crate::classifier::rules_md::CustomFormatRule>,
     /// Optional fallback folder path replacing `"00. Resources"` (e.g. `"00_Inbox/00.01_Needs_Review"`).
     pub fallback_folder: Option<String>,
+    /// Optional fallback folder path for unnumbered items/topics in `direct_taxonomy_mode`
+    /// (defaults to `fallback_folder`, then `"30. Resources/99. Etc"`).
+    pub unnumbered_fallback_folder: Option<String>,
     /// When `true`, route directly to exact taxonomy/rule target paths without numeric prefixing.
     pub direct_taxonomy_mode: bool,
+    /// When `true` (and neither `group_by_format` nor `direct_taxonomy_mode` is active),
+    /// organize files into a 3-level `<NN>. <Topic>/<SubTopic>/<YYYY>/` hierarchy.
+    pub topic_subtopic_year_mode: bool,
+    /// Optional cap on the number of top-level classification topic folders (`None` = unlimited).
+    /// Overflow auto-classified items are placed in `00. Resources` (or rule `fallback_folder`).
+    pub max_top_level_topics: Option<usize>,
 }
 
 impl Default for PlanningOptions {
@@ -224,7 +233,10 @@ impl Default for PlanningOptions {
             min_group_size: 2,
             custom_format_rules: Vec::new(),
             fallback_folder: None,
+            unnumbered_fallback_folder: None,
             direct_taxonomy_mode: false,
+            topic_subtopic_year_mode: false,
+            max_top_level_topics: None,
         }
     }
 }

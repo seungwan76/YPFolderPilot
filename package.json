@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --max-warnings 0",
+    "build:win": "pwsh -ExecutionPolicy Bypass -File scripts/build-windows.ps1",
     "tauri": "tauri"
   },
   "dependencies": {

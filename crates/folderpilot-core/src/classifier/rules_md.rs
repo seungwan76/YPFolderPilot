@@ -132,6 +132,8 @@ pub struct CustomRules {
     pub group_by_format: Option<bool>,
     /// Optional override for minimum files per topic subfolder (clamped `>= 1`).
     pub min_group_size: Option<usize>,
+    /// Optional override for maximum top-level classification topics (`>= 1`).
+    pub max_top_level_topics: Option<usize>,
     /// True when the rules file defines an explicit fixed directory taxonomy
     /// (`[MACHINE_READABLE_TAXONOMY]` or `[MACHINE_READABLE_RULES]`), routing files
     /// directly to target paths without `01. PDF/` wrapping or singleton demotion.
@@ -154,6 +156,7 @@ impl CustomRules {
     pub fn is_empty(&self) -> bool {
         self.group_by_format.is_none()
             && self.min_group_size.is_none()
+            && self.max_top_level_topics.is_none()
             && self.prefix_rules.is_empty()
             && self.topic_rules.is_empty()
             && self.format_rules.is_empty()
@@ -306,6 +309,13 @@ pub fn parse_rules_markdown(md: &str) -> CustomRules {
                                 rules.min_group_size = Some(n);
                             }
                         }
+                        "max_top_level_topics" | "max_topics" | "최대주제수" | "최대_주제수" => {
+                            if let Ok(n) = val.parse::<usize>()
+                                && n >= 1
+                            {
+                                rules.max_top_level_topics = Some(n);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -411,6 +421,13 @@ fn parse_frontmatter(fm: &str, rules: &mut CustomRules) {
                             rules.max_folder_depth = Some(n);
                         }
                     }
+                    "max_top_level_topics" | "max_topics" => {
+                        if let Ok(n) = val.parse::<usize>()
+                            && n >= 1
+                        {
+                            rules.max_top_level_topics = Some(n);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -490,7 +507,9 @@ fn parse_taxonomy_yaml(lines: &[&str], rules: &mut CustomRules) {
             if raw_sub.is_empty() || current_area.is_empty() {
                 continue;
             }
-            let sub = crate::organizer::naming::normalize_johnny_decimal_segment(&raw_sub);
+            let sub = normalize_taxonomy_subfolder_template(
+                &crate::organizer::naming::normalize_johnny_decimal_segment(&raw_sub),
+            );
             let target_path = format!("{current_area}/{sub}");
             rules.taxonomy_targets.push(target_path.clone());
 
@@ -689,7 +708,11 @@ fn match_simple_regex(pattern: &str, text: &str) -> bool {
     false
 }
 
-fn interpolate_target_template(
+/// Interpolates `{mtime.year}`, `{mtime.month}`, `{mtime.day}`, and `{exif.*}`
+/// placeholders in a target folder template. Segments whose required timestamp
+/// is unavailable are omitted rather than emitted verbatim.
+#[must_use]
+pub fn interpolate_target_template(
     template: &str,
     modified_at: Option<&str>,
     exif_date: Option<&crate::extractor::ExifDate>,
@@ -884,6 +907,13 @@ pub fn apply_custom_topics(taxonomy: &mut SeedTaxonomy, topic_rules: &[CustomTop
     taxonomy
         .topics
         .sort_by(|a, b| a.topic_key.cmp(&b.topic_key));
+}
+
+fn normalize_taxonomy_subfolder_template(sub: &str) -> String {
+    match sub.trim() {
+        "연도별" | "{연도}" | "{year}" | "{YYYY}" | "YYYY" => "{mtime.year}".to_string(),
+        _ => sub.to_string(),
+    }
 }
 
 fn extract_comment_keywords(comment: &str) -> Vec<String> {
@@ -1155,5 +1185,43 @@ mod tests {
             Some((0, "CAD".to_string()))
         );
         assert_eq!(rules.topic_rules[0].label, "사내 보안");
+    }
+
+    #[test]
+    fn parses_office_rules_and_binds_year_template_in_taxonomy() {
+        let md = include_str!("../../../../rules/office_rules.md");
+        let rules = parse_rules_markdown(md);
+
+        assert_eq!(
+            rules.algorithm_name.as_deref(),
+            Some("Office-Topic-Year-KO")
+        );
+        assert!(rules.direct_taxonomy_mode);
+        assert!(
+            rules
+                .taxonomy_targets
+                .iter()
+                .any(|t| t == "10. 회의기록/{mtime.year}")
+        );
+        assert!(
+            rules
+                .taxonomy_targets
+                .iter()
+                .any(|t| t == "70. 기술_규격/{mtime.year}")
+        );
+        assert!(
+            !rules.taxonomy_targets.iter().any(|t| t.ends_with("/연도별"))
+        );
+
+        let resolved = interpolate_target_template(
+            "10. 회의기록/{mtime.year}",
+            Some("2025-05-10T09:00:00Z"),
+            None,
+        );
+        assert_eq!(resolved, "10. 회의기록/2025");
+
+        let resolved_no_mtime =
+            interpolate_target_template("10. 회의기록/{mtime.year}", None, None);
+        assert_eq!(resolved_no_mtime, "10. 회의기록");
     }
 }

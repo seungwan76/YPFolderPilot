@@ -81,6 +81,10 @@ struct DraftEntry {
     topic_key: String,
     raw_topic_key: String,
     format_bucket: Option<(usize, String)>,
+    tsy_parent_key: Option<String>,
+    tsy_parent_label: Option<String>,
+    tsy_subtopic: Option<String>,
+    tsy_year: Option<String>,
     label: String,
     is_dir: bool,
     tier: Option<ConfidenceTier>,
@@ -117,6 +121,16 @@ pub fn group_items(
         .map(|s| enforce_johnny_decimal_path(s, UNNUMBERED_FALLBACK_FOLDER))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| RESOURCES_FOLDER_NAME.to_string());
+    let unnumbered_fallback_name = options
+        .unnumbered_fallback_folder
+        .as_deref()
+        .or(options.fallback_folder.as_deref())
+        .map(|s| enforce_johnny_decimal_path(s, UNNUMBERED_FALLBACK_FOLDER))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| UNNUMBERED_FALLBACK_FOLDER.to_string());
+    let use_tsy = options.topic_subtopic_year_mode
+        && !options.group_by_format
+        && !options.direct_taxonomy_mode;
 
     // Ensure deterministic order and strict single membership per `file_meta_id`.
     let mut seen_ids: BTreeSet<&str> = BTreeSet::new();
@@ -213,15 +227,38 @@ pub fn group_items(
             warn_msg = None;
         }
 
-        // Scope auto-classified files by format bucket when `group_by_format` is active.
+        // Scope auto-classified files by format bucket when `group_by_format` is active,
+        // or by `Topic / SubTopic / Year` when `topic_subtopic_year_mode` is active.
+        let mut tsy_parent_key: Option<String> = None;
+        let mut tsy_parent_label: Option<String> = None;
+        let mut tsy_subtopic: Option<String> = None;
+        let mut tsy_year: Option<String> = None;
         let (topic_key, active_bucket) = if !enabled
             || manually_assigned
             || raw_key == RESOURCES_TOPIC_KEY
-            || !options.group_by_format
         {
             (raw_key.clone(), None)
-        } else if let Some(bucket) = format_bucket {
-            (format!("fmt::{}::{raw_key}", bucket.1), Some(bucket))
+        } else if options.group_by_format {
+            if let Some(bucket) = format_bucket {
+                (format!("fmt::{}::{raw_key}", bucket.1), Some(bucket))
+            } else {
+                (raw_key.clone(), None)
+            }
+        } else if use_tsy {
+            let (p_key, p_label, sub) =
+                derive_topic_and_subtopic(&raw_key, &label, class_opt);
+            let yr = extract_year_from_rfc3339(item.modified_at.as_deref());
+            let sub_clean = sanitize_windows_name(&sub);
+            let composite = if let Some(ref y) = yr {
+                format!("tsy::{p_key}::{sub_clean}::{y}")
+            } else {
+                format!("tsy::{p_key}::{sub_clean}")
+            };
+            tsy_parent_key = Some(p_key);
+            tsy_parent_label = Some(p_label);
+            tsy_subtopic = Some(sub_clean);
+            tsy_year = yr;
+            (composite, None)
         } else {
             (raw_key.clone(), None)
         };
@@ -236,6 +273,10 @@ pub fn group_items(
             topic_key,
             raw_topic_key: raw_key,
             format_bucket: active_bucket,
+            tsy_parent_key,
+            tsy_parent_label,
+            tsy_subtopic,
+            tsy_year,
             label,
             is_dir,
             tier,
@@ -312,18 +353,52 @@ pub fn group_items(
     }
 
     // Strict minimum-group-size rule: demote auto-classified small groups into `00. Resources`.
+    // In `topic_subtopic_year_mode`, evaluate `min_size` at the top-level Topic so files
+    // sharing a topic stay grouped across subtopics and years.
     // Only explicit user manual overrides (`Preview`) are exempt so user-created 1-item folders persist.
     let min_size = options.min_group_size.max(1);
-    let singleton_keys: BTreeSet<String> = topic_counts
-        .iter()
-        .filter_map(|(k, &cnt)| {
-            if cnt < min_size && !manual_topic_keys.contains(k) {
-                Some(k.clone())
-            } else {
-                None
+    let mut tsy_parent_counts: BTreeMap<String, usize> = BTreeMap::new();
+    if use_tsy {
+        for entry in &draft_items {
+            if entry.enabled
+                && entry.topic_key != RESOURCES_TOPIC_KEY
+                && let Some(ref pk) = entry.tsy_parent_key
+            {
+                *tsy_parent_counts.entry(pk.clone()).or_insert(0) += 1;
             }
-        })
-        .collect();
+        }
+    }
+    let singleton_keys: BTreeSet<String> = if use_tsy {
+        let mut keys = BTreeSet::new();
+        for entry in &draft_items {
+            if !entry.enabled || entry.topic_key == RESOURCES_TOPIC_KEY {
+                continue;
+            }
+            if manual_topic_keys.contains(&entry.topic_key) {
+                continue;
+            }
+            let effective_cnt = if let Some(ref pk) = entry.tsy_parent_key {
+                tsy_parent_counts.get(pk).copied().unwrap_or(0)
+            } else {
+                topic_counts.get(&entry.topic_key).copied().unwrap_or(0)
+            };
+            if effective_cnt < min_size {
+                keys.insert(entry.topic_key.clone());
+            }
+        }
+        keys
+    } else {
+        topic_counts
+            .iter()
+            .filter_map(|(k, &cnt)| {
+                if cnt < min_size && !manual_topic_keys.contains(k) {
+                    Some(k.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
 
     for entry in &mut draft_items {
         if entry.enabled && singleton_keys.contains(&entry.topic_key) {
@@ -335,6 +410,110 @@ pub fn group_items(
             entry.warn_msg = Some(format!(
                 "Topic '{prev_label}' had fewer than {min_size} items — kept in 00. Resources"
             ));
+        }
+    }
+
+    // Optional cap on the number of top-level classification topic folders.
+    // Keeps the largest topics (by item count, deterministic tie-break) and demotes overflow
+    // auto-classified items to `fallback_folder_name` (`00. Resources` or rule fallback).
+    if let Some(max_topics) = options.max_top_level_topics
+        && max_topics >= 1
+    {
+        let mut cap_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut cap_labels: BTreeMap<String, String> = BTreeMap::new();
+        let mut manual_cap_keys: BTreeSet<String> = BTreeSet::new();
+
+        for entry in &draft_items {
+            if !entry.enabled || entry.topic_key == RESOURCES_TOPIC_KEY {
+                continue;
+            }
+            let cap_key = if use_tsy {
+                entry
+                    .tsy_parent_key
+                    .clone()
+                    .unwrap_or_else(|| entry.topic_key.clone())
+            } else if options.direct_taxonomy_mode {
+                let top = entry
+                    .label
+                    .split('/')
+                    .next()
+                    .unwrap_or(entry.label.as_str());
+                top.to_string()
+            } else {
+                entry.topic_key.clone()
+            };
+            let cap_label = if use_tsy {
+                entry
+                    .tsy_parent_label
+                    .clone()
+                    .unwrap_or_else(|| entry.label.clone())
+            } else {
+                cap_key.clone()
+            };
+            *cap_counts.entry(cap_key.clone()).or_insert(0) += 1;
+            cap_labels.entry(cap_key.clone()).or_insert(cap_label);
+            if entry.manually_assigned {
+                manual_cap_keys.insert(cap_key);
+            }
+        }
+
+        if cap_counts.len() > max_topics {
+            let mut ranked: Vec<(String, usize, String)> = cap_counts
+                .into_iter()
+                .filter(|(k, _)| !manual_cap_keys.contains(k))
+                .map(|(k, cnt)| {
+                    let lbl = cap_labels.remove(&k).unwrap_or_else(|| k.clone());
+                    (k, cnt, lbl)
+                })
+                .collect();
+            ranked.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+
+            let allowed_auto = max_topics.saturating_sub(manual_cap_keys.len());
+            let overflow_keys: BTreeSet<String> = ranked
+                .into_iter()
+                .skip(allowed_auto)
+                .map(|(k, _, _)| k)
+                .collect();
+
+            if !overflow_keys.is_empty() {
+                for entry in &mut draft_items {
+                    if !entry.enabled || entry.topic_key == RESOURCES_TOPIC_KEY || entry.manually_assigned {
+                        continue;
+                    }
+                    let cap_key = if use_tsy {
+                        entry
+                            .tsy_parent_key
+                            .as_deref()
+                            .unwrap_or(entry.topic_key.as_str())
+                    } else if options.direct_taxonomy_mode {
+                        entry
+                            .label
+                            .split('/')
+                            .next()
+                            .unwrap_or(entry.label.as_str())
+                    } else {
+                        entry.topic_key.as_str()
+                    };
+                    if overflow_keys.contains(cap_key) {
+                        let prev_label = entry.label.clone();
+                        entry.topic_key = RESOURCES_TOPIC_KEY.to_string();
+                        entry.format_bucket = None;
+                        entry.tsy_parent_key = None;
+                        entry.tsy_parent_label = None;
+                        entry.tsy_subtopic = None;
+                        entry.tsy_year = None;
+                        entry.label = RESOURCES_FOLDER_NAME.to_string();
+                        entry.warn_code = Some("TOPIC_LIMIT_EXCEEDED".to_string());
+                        entry.warn_msg = Some(format!(
+                            "Topic '{prev_label}' exceeded top-level topic limit ({max_topics}) — kept in {fallback_folder_name}"
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -441,9 +620,10 @@ pub fn group_items(
             }
         }
     } else if options.direct_taxonomy_mode {
-        // Direct taxonomy mode (`rules/para_jd.md` PARA-JD): normalize `숫자_폴더네임` ->
-        // `숫자. 폴더네임` and enforce Johnny.Decimal prefix; unnumbered entries go to
-        // `30. Resources/99. Etc`.
+        // Direct taxonomy mode (`rules/para_jd.md` PARA-JD, `rules/사무용_RULES.md`, etc.):
+        // normalize `숫자_폴더네임` -> `숫자. 폴더네임` and enforce Johnny.Decimal prefix;
+        // unnumbered entries go to the rule's `unnumbered_fallback_folder` / `fallback_folder`
+        // (defaulting to `30. Resources/99. Etc` only when unspecified).
         for (key, cnt) in &topic_counts {
             if (*cnt < min_size && !manual_topic_keys.contains(key)) || singleton_keys.contains(key)
             {
@@ -453,8 +633,104 @@ pub fn group_items(
                 .get(key)
                 .cloned()
                 .unwrap_or_else(|| key.clone());
-            let clean_path = enforce_johnny_decimal_path(&lbl, UNNUMBERED_FALLBACK_FOLDER);
+            let clean_path = enforce_johnny_decimal_path(&lbl, &unnumbered_fallback_name);
             topic_folders.insert(key.clone(), (clean_path, false));
+        }
+    } else if use_tsy {
+        // Default 3-level hierarchy: `<NN>. <Topic>/<SubTopic>/<YYYY>/`.
+        // Apply `min_size` at the top-level Topic so files sharing a topic stay grouped
+        // across subtopics/years while isolated singletons still go to `00. Resources/`.
+        let mut parent_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut parent_labels: BTreeMap<String, String> = BTreeMap::new();
+        let mut composite_meta: BTreeMap<String, (String, String, Option<String>)> =
+            BTreeMap::new();
+        let mut manual_topics: BTreeMap<String, String> = BTreeMap::new();
+
+        for entry in &draft_items {
+            if !entry.enabled || entry.topic_key == RESOURCES_TOPIC_KEY {
+                continue;
+            }
+            if let (Some(pk), Some(pl), Some(sub)) = (
+                &entry.tsy_parent_key,
+                &entry.tsy_parent_label,
+                &entry.tsy_subtopic,
+            ) {
+                *parent_counts.entry(pk.clone()).or_insert(0) += 1;
+                parent_labels.entry(pk.clone()).or_insert_with(|| pl.clone());
+                composite_meta
+                    .entry(entry.topic_key.clone())
+                    .or_insert_with(|| (pk.clone(), sub.clone(), entry.tsy_year.clone()));
+            } else {
+                let lbl = topic_labels
+                    .get(&entry.topic_key)
+                    .cloned()
+                    .unwrap_or_else(|| entry.label.clone());
+                manual_topics.entry(entry.topic_key.clone()).or_insert(lbl);
+            }
+        }
+
+        let mut surviving_parents: Vec<(String, String)> = parent_counts
+            .into_iter()
+            .filter(|(_, cnt)| *cnt >= min_size)
+            .map(|(pk, _)| {
+                let lbl = parent_labels.remove(&pk).unwrap_or_else(|| pk.clone());
+                (pk, lbl)
+            })
+            .collect();
+        surviving_parents.sort_by(|a, b| {
+            a.1.to_lowercase()
+                .cmp(&b.1.to_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let estimated_max = max_existing_num + surviving_parents.len() + manual_topics.len();
+        let width = numbering_width(estimated_max);
+        let mut next_num = max_existing_num + 1;
+        let mut numbered_parents: BTreeMap<String, (String, bool)> = BTreeMap::new();
+
+        for (pk, lbl) in surviving_parents {
+            let safe_label_lower = sanitize_windows_name(&lbl).to_lowercase();
+            if let Some((_, existing_name)) = existing_by_label_lower.get(&safe_label_lower) {
+                numbered_parents.insert(pk, (existing_name.clone(), true));
+            } else {
+                let desired = format_topic_folder(next_num, &lbl, width);
+                next_num += 1;
+                let unique = allocate_unique_folder_name(&desired, &mut used_folder_names_lower);
+                numbered_parents.insert(pk, (unique, false));
+            }
+        }
+
+        for (key, (pk, sub, year_opt)) in composite_meta {
+            if let Some(override_lbl) = options.topic_label_hints.get(&key) {
+                let clean = sanitize_nested_rel_path(override_lbl);
+                if !clean.is_empty() {
+                    topic_folders.insert(key, (clean, false));
+                    continue;
+                }
+            }
+            if let Some((parent_dir, existing)) = numbered_parents.get(&pk) {
+                let full = match year_opt {
+                    Some(y) if !y.is_empty() => format!("{parent_dir}/{sub}/{y}"),
+                    _ => format!("{parent_dir}/{sub}"),
+                };
+                topic_folders.insert(key, (full, *existing));
+            }
+        }
+
+        for (key, lbl) in manual_topics {
+            if !manual_topic_keys.contains(&key)
+                && topic_counts.get(&key).copied().unwrap_or(0) < min_size
+            {
+                continue;
+            }
+            if lbl.contains('/') || lbl.contains('\\') {
+                topic_folders.insert(key, (sanitize_nested_rel_path(&lbl), false));
+                continue;
+            }
+            let desired = format_topic_folder(next_num, &lbl, width);
+            next_num += 1;
+            let unique = allocate_unique_folder_name(&desired, &mut used_folder_names_lower);
+            topic_folders.insert(key, (unique, false));
         }
     } else {
         // Legacy flat mode: `01. Topic Name/`.
@@ -525,4 +801,69 @@ pub fn group_items(
 
 fn sanitize_nested_rel_path(raw: &str) -> String {
     normalize_johnny_decimal_path(raw)
+}
+
+fn extract_year_from_rfc3339(raw: Option<&str>) -> Option<String> {
+    let ts = raw?;
+    if ts.len() >= 4 && ts[..4].chars().all(|c| c.is_ascii_digit()) {
+        Some(ts[..4].to_string())
+    } else {
+        None
+    }
+}
+
+/// Derives `(parent_topic_key, parent_label, subtopic_label)` for the default
+/// 3-level `Topic / SubTopic / Year` hierarchy.
+fn derive_topic_and_subtopic(
+    raw_key: &str,
+    label: &str,
+    class_opt: Option<&ClassificationResult>,
+) -> (String, String, String) {
+    if raw_key.starts_with("std_") {
+        return (
+            "std_standards".to_string(),
+            "기술 및 규격".to_string(),
+            label.to_string(),
+        );
+    }
+    if raw_key.starts_with("prefix_") || raw_key.starts_with("custom_prefix_") {
+        return (
+            "prefix_codes".to_string(),
+            "문서 코드".to_string(),
+            label.to_string(),
+        );
+    }
+
+    let parent_lower = label.to_lowercase();
+    let subtopic = class_opt
+        .and_then(|c| {
+            c.evidence
+                .matched_keywords
+                .iter()
+                .filter(|kw| {
+                    let t = kw.term.trim().to_lowercase();
+                    t.chars().count() >= 2
+                        && !t.chars().all(|ch| ch.is_ascii_digit())
+                        && !parent_lower.contains(&t)
+                        && !t.contains(&parent_lower)
+                })
+                .max_by(|a, b| a.contribution.total_cmp(&b.contribution))
+                .map(|kw| title_case_subtopic(&kw.term))
+        })
+        .unwrap_or_else(|| "일반".to_string());
+
+    (raw_key.to_string(), label.to_string(), subtopic)
+}
+
+fn title_case_subtopic(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_ascii() {
+        let mut chars = trimmed.chars();
+        match chars.next() {
+            Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+            None => "일반".to_string(),
+        }
+    } else {
+        trimmed.to_string()
+    }
 }

@@ -436,3 +436,144 @@ fn enforces_johnny_decimal_dot_format_and_routes_unnumbered_to_30_resources_99_e
     assert_eq!(target_for("a.pdf"), Some("20. Areas/21. Finance_Tax/a.pdf"));
     assert_eq!(target_for("b.pdf"), Some("30. Resources/99. Etc/b.pdf"));
 }
+
+#[test]
+fn organizes_into_three_level_topic_subtopic_year_hierarchy() {
+    use folderpilot_core::models::KeywordMatch;
+
+    let mut kepic = make_file("t1", "KEPIC_ENB_1100.pdf", "KEPIC_ENB_1100.pdf", 0);
+    kepic.modified_at = Some("2025-04-01T00:00:00Z".to_string());
+    let mut ieee = make_file("t2", "IEEE_603.md", "IEEE_603.md", 0);
+    ieee.modified_at = Some("2026-08-10T00:00:00Z".to_string());
+
+    let mut resume_a = make_file("t3", "hong_portfolio.pdf", "hong_portfolio.pdf", 0);
+    resume_a.modified_at = Some("2025-11-01T00:00:00Z".to_string());
+    let mut resume_b = make_file("t4", "kim_resume.docx", "kim_resume.docx", 0);
+    resume_b.modified_at = Some("2026-01-20T00:00:00Z".to_string());
+
+    let singleton = make_file("t5", "alone.txt", "alone.txt", 0);
+
+    let mut c3 = make_class(
+        "t3",
+        Some("careers_resumes"),
+        Some("이력서 및 경력"),
+        0.92,
+        ConfidenceTier::High,
+    );
+    c3.evidence.matched_keywords.push(KeywordMatch {
+        term: "포트폴리오".to_string(),
+        field: "filename".to_string(),
+        contribution: 0.9,
+    });
+    let c4 = make_class(
+        "t4",
+        Some("careers_resumes"),
+        Some("이력서 및 경력"),
+        0.90,
+        ConfidenceTier::High,
+    );
+
+    let items = vec![kepic, ieee, resume_a, resume_b, singleton];
+    let classes = vec![
+        make_class(
+            "t1",
+            Some("std_kepic"),
+            Some("KEPIC"),
+            0.90,
+            ConfidenceTier::High,
+        ),
+        make_class(
+            "t2",
+            Some("std_ieee"),
+            Some("IEEE"),
+            0.90,
+            ConfidenceTier::High,
+        ),
+        c3,
+        c4,
+        make_class(
+            "t5",
+            Some("solo_topic"),
+            Some("단독주제"),
+            0.85,
+            ConfidenceTier::High,
+        ),
+    ];
+
+    let opts = PlanningOptions {
+        group_by_format: false,
+        topic_subtopic_year_mode: true,
+        min_group_size: 2,
+        ..Default::default()
+    };
+    let plan = build_organization_plan("sc_tsy", r"C:\Root", &items, &classes, &[], &opts);
+    let target_for = |src: &str| {
+        plan.items
+            .iter()
+            .find(|i| i.source_rel_path == src)
+            .map(|i| i.target_rel_path.as_str())
+    };
+
+    // Format-first folders (PDF/Markdown) must NOT appear; 3-level Topic/SubTopic/Year is used.
+    assert_eq!(
+        target_for("KEPIC_ENB_1100.pdf"),
+        Some("01. 기술 및 규격/KEPIC/2025/KEPIC_ENB_1100.pdf")
+    );
+    assert_eq!(
+        target_for("IEEE_603.md"),
+        Some("01. 기술 및 규격/IEEE/2026/IEEE_603.md")
+    );
+    assert_eq!(
+        target_for("hong_portfolio.pdf"),
+        Some("02. 이력서 및 경력/포트폴리오/2025/hong_portfolio.pdf")
+    );
+    assert_eq!(
+        target_for("kim_resume.docx"),
+        Some("02. 이력서 및 경력/일반/2026/kim_resume.docx")
+    );
+    assert_eq!(target_for("alone.txt"), Some("00. Resources/alone.txt"));
+}
+
+#[test]
+fn enforces_max_top_level_topics_cap() {
+    let items = vec![
+        make_file("m1", "a1.pdf", "a1.pdf", 0),
+        make_file("m2", "a2.pdf", "a2.pdf", 0),
+        make_file("m3", "a3.pdf", "a3.pdf", 0),
+        make_file("m4", "b1.pdf", "b1.pdf", 0),
+        make_file("m5", "b2.pdf", "b2.pdf", 0),
+        make_file("m6", "c1.pdf", "c1.pdf", 0),
+        make_file("m7", "c2.pdf", "c2.pdf", 0),
+    ];
+    let classes = vec![
+        make_class("m1", Some("topic_a"), Some("Alpha"), 0.9, ConfidenceTier::High),
+        make_class("m2", Some("topic_a"), Some("Alpha"), 0.9, ConfidenceTier::High),
+        make_class("m3", Some("topic_a"), Some("Alpha"), 0.9, ConfidenceTier::High),
+        make_class("m4", Some("topic_b"), Some("Beta"), 0.9, ConfidenceTier::High),
+        make_class("m5", Some("topic_b"), Some("Beta"), 0.9, ConfidenceTier::High),
+        make_class("m6", Some("topic_c"), Some("Gamma"), 0.9, ConfidenceTier::High),
+        make_class("m7", Some("topic_c"), Some("Gamma"), 0.9, ConfidenceTier::High),
+    ];
+
+    let opts = PlanningOptions {
+        group_by_format: false,
+        topic_subtopic_year_mode: true,
+        min_group_size: 2,
+        max_top_level_topics: Some(2),
+        ..Default::default()
+    };
+    let plan = build_organization_plan("sc_cap", r"C:\Root", &items, &classes, &[], &opts);
+
+    // Alpha (3 items) and Beta (2 items, alphabetical tie-break before Gamma) survive;
+    // Gamma (2 items) overflows and moves to 00. Resources with TOPIC_LIMIT_EXCEEDED warning.
+    assert_eq!(plan.topic_count, 2);
+    let gamma_item = plan.items.iter().find(|i| i.source_rel_path == "c1.pdf");
+    assert_eq!(
+        gamma_item.map(|i| i.target_rel_path.as_str()),
+        Some("00. Resources/c1.pdf")
+    );
+    assert_eq!(
+        gamma_item.and_then(|i| i.warning_code.as_deref()),
+        Some("TOPIC_LIMIT_EXCEEDED")
+    );
+}

@@ -6,6 +6,7 @@ import {
   FolderMinus,
   FolderPlus,
   Pencil,
+  Search,
   ShieldCheck,
   Trash2,
   X,
@@ -47,6 +48,41 @@ function makeCustomTopicKey(label: string): string {
   return `custom_${slug || Date.now().toString(36)}`;
 }
 
+function getBaseName(relPath: string): string {
+  const normalized = relPath.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+function matchesFilenamePattern(item: PlanItem, rawQuery: string): boolean {
+  const query = rawQuery.trim();
+  if (!query) return true;
+  const sourceName = getBaseName(item.sourceRelPath);
+  const targetName = getBaseName(item.targetRelPath);
+  // Support wildcard `*` and `?` safely; otherwise perform case-insensitive substring match.
+  if (query.includes("*") || query.includes("?")) {
+    const escaped = query
+      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*/g, ".*")
+      .replace(/\?/g, ".");
+    try {
+      const re = new RegExp(escaped, "i");
+      return re.test(sourceName) || re.test(targetName);
+    } catch {
+      const lower = query.toLowerCase();
+      return (
+        sourceName.toLowerCase().includes(lower) ||
+        targetName.toLowerCase().includes(lower)
+      );
+    }
+  }
+  const lower = query.toLowerCase();
+  return (
+    sourceName.toLowerCase().includes(lower) ||
+    targetName.toLowerCase().includes(lower)
+  );
+}
+
 export function PreviewPage({
   dict,
   plan,
@@ -55,6 +91,7 @@ export function PreviewPage({
   onExecutePlan,
 }: PreviewPageProps) {
   const [selectedTopicKey, setSelectedTopicKey] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [overridesMap, setOverridesMap] = useState<Record<string, UserOverride>>({});
   const [topicLabelOverrides, setTopicLabelOverrides] = useState<Record<string, string>>({});
   const [customFolders, setCustomFolders] = useState<Record<string, string>>({});
@@ -122,7 +159,7 @@ export function PreviewPage({
     );
   }, [plan.groups, customFolders, selectedTopicKey]);
 
-  const visibleItems = useMemo(() => {
+  const groupItems = useMemo(() => {
     if (!selectedTopicKey) return plan.items;
     if (!selectedFolderName) return [];
     return plan.items.filter(
@@ -131,6 +168,13 @@ export function PreviewPage({
         (i.opType === "CREATE_DIR" && i.targetRelPath === selectedFolderName),
     );
   }, [plan.items, selectedTopicKey, selectedFolderName]);
+
+  const trimmedQuery = searchQuery.trim();
+
+  const visibleItems = useMemo(() => {
+    if (!trimmedQuery) return groupItems;
+    return groupItems.filter((i) => matchesFilenamePattern(i, trimmedQuery));
+  }, [groupItems, trimmedQuery]);
 
   const applyPlanUpdate = async (
     nextOverrides: Record<string, UserOverride>,
@@ -515,14 +559,65 @@ export function PreviewPage({
 
         {/* Right pane: Planned operations list */}
         <section className="fp-card flex min-w-0 flex-col overflow-hidden rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] lg:col-span-2">
-          <div className="border-b border-[var(--fp-border)] px-3.5 py-2.5 text-sm font-semibold">
-            {dict.preview.movesPaneTitle}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--fp-border)] px-3.5 py-2">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-semibold">{dict.preview.movesPaneTitle}</span>
+              {trimmedQuery && (
+                <span className="rounded bg-[var(--fp-accent-soft)] px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-[var(--fp-accent)]">
+                  {dict.preview.searchResultCount}: {visibleItems.length} / {groupItems.length}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex items-center">
+                <Search
+                  className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--fp-muted)]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={dict.preview.searchPlaceholder}
+                  aria-label={dict.preview.searchPlaceholder}
+                  className="w-56 rounded border border-[var(--fp-border)] bg-[var(--fp-elevated)] py-1 pl-7 pr-6 text-xs text-[var(--fp-text)] outline-none placeholder:text-[var(--fp-muted)] focus:border-[var(--fp-accent)]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label={dict.preview.searchClear}
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-1.5 cursor-pointer rounded p-0.5 text-[var(--fp-muted)] hover:text-[var(--fp-text)]"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              {trimmedQuery && selectedTopicKey && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedTopicKey("")}
+                  className="cursor-pointer rounded border border-[var(--fp-border)] bg-[var(--fp-elevated)] px-2 py-1 text-[11px] text-[var(--fp-text)] hover:border-[var(--fp-accent)] hover:text-[var(--fp-accent)]"
+                >
+                  {dict.preview.searchAllGroups}
+                </button>
+              )}
+            </div>
           </div>
           <div className="fp-scroll max-h-[28rem] overflow-auto">
             {visibleItems.length === 0 ? (
-              <p className="p-8 text-center text-sm text-[var(--fp-muted)]">
-                {dict.preview.emptyState}
-              </p>
+              <div className="space-y-2 p-8 text-center text-sm text-[var(--fp-muted)]">
+                <p>{dict.preview.emptyState}</p>
+                {trimmedQuery && selectedTopicKey && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTopicKey("")}
+                    className="cursor-pointer rounded border border-[var(--fp-border)] bg-[var(--fp-elevated)] px-2.5 py-1 text-xs text-[var(--fp-text)] hover:border-[var(--fp-accent)] hover:text-[var(--fp-accent)]"
+                  >
+                    {dict.preview.searchAllGroups}
+                  </button>
+                )}
+              </div>
             ) : (
               <table className="w-full border-collapse text-left text-xs">
                 <caption className="sr-only">{dict.preview.movesPaneTitle}</caption>

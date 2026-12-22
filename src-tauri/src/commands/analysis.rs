@@ -180,6 +180,7 @@ pub fn start_analysis(
                 thresholds: settings.classification_thresholds,
                 similarity_threshold: 0.38,
                 prefer_korean_labels: settings.ui_language == LanguageMode::KoKr,
+                use_topic_modeling: true,
             };
             let mut classifications = classify_items_with_rules(
                 &w_job_id,
@@ -319,16 +320,20 @@ pub fn start_analysis(
                 }
             }
 
+            let direct_taxonomy_mode = custom_rules
+                .as_ref()
+                .is_some_and(|r| r.direct_taxonomy_mode);
+            let group_by_format = custom_rules
+                .as_ref()
+                .and_then(|r| r.group_by_format)
+                .unwrap_or(false);
             let plan_opts = PlanningOptions {
                 medium_default_action: settings.medium_default_action,
                 rerun_mode: settings.rerun_mode,
                 remove_empty_dirs: settings.remove_empty_dirs,
                 existing_managed_folders,
                 topic_label_hints,
-                group_by_format: custom_rules
-                    .as_ref()
-                    .and_then(|r| r.group_by_format)
-                    .unwrap_or(true),
+                group_by_format,
                 min_group_size: custom_rules
                     .as_ref()
                     .and_then(|r| r.min_group_size)
@@ -340,9 +345,15 @@ pub fn start_analysis(
                 fallback_folder: custom_rules
                     .as_ref()
                     .and_then(|r| r.fallback_folder.clone()),
-                direct_taxonomy_mode: custom_rules
+                unnumbered_fallback_folder: custom_rules
                     .as_ref()
-                    .is_some_and(|r| r.direct_taxonomy_mode),
+                    .and_then(|r| r.unnumbered_fallback_folder.clone()),
+                direct_taxonomy_mode,
+                topic_subtopic_year_mode: !direct_taxonomy_mode && !group_by_format,
+                max_top_level_topics: custom_rules
+                    .as_ref()
+                    .and_then(|r| r.max_top_level_topics)
+                    .or(settings.max_top_level_topics),
             };
 
             let plan = build_organization_plan(
@@ -595,16 +606,20 @@ pub fn update_plan_overrides(
         .and_then(|p| load_rules_markdown_file(Path::new(p.trim())).ok())
         .map(|(_, parsed)| parsed);
 
+    let direct_taxonomy_mode = custom_rules
+        .as_ref()
+        .is_some_and(|r| r.direct_taxonomy_mode);
+    let group_by_format = custom_rules
+        .as_ref()
+        .and_then(|r| r.group_by_format)
+        .unwrap_or(false);
     let options = PlanningOptions {
         medium_default_action: settings.medium_default_action,
         rerun_mode: settings.rerun_mode,
         remove_empty_dirs: remove_empty_dirs.unwrap_or(settings.remove_empty_dirs),
         existing_managed_folders,
         topic_label_hints,
-        group_by_format: custom_rules
-            .as_ref()
-            .and_then(|r| r.group_by_format)
-            .unwrap_or(true),
+        group_by_format,
         min_group_size: custom_rules
             .as_ref()
             .and_then(|r| r.min_group_size)
@@ -616,9 +631,15 @@ pub fn update_plan_overrides(
         fallback_folder: custom_rules
             .as_ref()
             .and_then(|r| r.fallback_folder.clone()),
-        direct_taxonomy_mode: custom_rules
+        unnumbered_fallback_folder: custom_rules
             .as_ref()
-            .is_some_and(|r| r.direct_taxonomy_mode),
+            .and_then(|r| r.unnumbered_fallback_folder.clone()),
+        direct_taxonomy_mode,
+        topic_subtopic_year_mode: !direct_taxonomy_mode && !group_by_format,
+        max_top_level_topics: custom_rules
+            .as_ref()
+            .and_then(|r| r.max_top_level_topics)
+            .or(settings.max_top_level_topics),
     };
 
     let next_plan = build_organization_plan(

@@ -124,6 +124,9 @@ pub struct AppSettings {
     /// Optional path to a user-selected Markdown (`.md`) file describing custom organization rules.
     #[serde(default)]
     pub rules_md_path: Option<String>,
+    /// Optional cap on the number of top-level classification topic folders (`None` = unlimited).
+    #[serde(default)]
+    pub max_top_level_topics: Option<usize>,
 }
 
 impl Default for AppSettings {
@@ -146,6 +149,7 @@ impl Default for AppSettings {
             ui_theme: ThemeMode::Dark,
             ai_enabled: false,
             rules_md_path: None,
+            max_top_level_topics: None,
         }
     }
 }
@@ -167,6 +171,13 @@ impl AppSettings {
         if medium >= high {
             return Err(CoreError::InvalidConfig {
                 reason: "medium threshold must be strictly lower than high threshold".to_string(),
+            });
+        }
+        if let Some(limit) = self.max_top_level_topics
+            && limit == 0
+        {
+            return Err(CoreError::InvalidConfig {
+                reason: "max_top_level_topics must be at least 1".to_string(),
             });
         }
         Ok(())

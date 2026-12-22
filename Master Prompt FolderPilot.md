@@ -1702,3 +1702,87 @@ The application must not require Rust, Node.js, npm, pnpm, or development tools 
 - 파일 끝(`tail`)에 `moov` 박스가 위치한 대용량 `.mp4`/`.mov` 영상의 EXIF/생성일 스캔은 선두 2 MiB 범위 외일 경우 미검출로 안전 처리됨.
 - WebView2 미설치·오프라인 클린 PC 환경 설치 및 재부팅 복구 수동 테스트.
 - `pilot_rules.md` Stage 4 정기 스케줄 노화/격리소 자동 정리(30일/90일/14일) 및 일반 문서 파일명 자동 변경(`strip_redundant_suffixes` 자동 적용)은 안전을 위해 향후 확장 항목으로 유지.
+
+---
+
+# 22. Updates & Enhancements (2026-12-22)
+
+## 22.1 Executable Binary Naming (`YPFolderPilot.exe`)
+
+- `src-tauri/Cargo.toml`에 `default-run = "YPFolderPilot"` 및 `[[bin]] name = "YPFolderPilot"`을 추가해 최종 릴리즈 실행 파일 이름을 **`target/release/YPFolderPilot.exe`**로 변경했다(크레이트명 `folderpilot` 및 라이브러리명 `folderpilot_lib`은 유지).
+
+## 22.2 Content-Based Taxonomy Year Auto-Binding (`rules/사무용_RULES.md`)
+
+- **배경:** `rules/사무용_RULES.md` 등 `[MACHINE_READABLE_TAXONOMY]`의 하위 폴더에 `"연도별"`을 지정한 경우, 파일명에 키워드가 없는 문서는 내용 기반 분류 결과가 `"10. 회의기록/연도별"`처럼 리터럴로 제안되어 미리보기에서 연도 폴더를 수동 확인해야 하는 한계가 있었다.
+- **구현 내용:**
+  - `crates/folderpilot-core/src/classifier/rules_md.rs`:
+    - `parse_taxonomy_yaml`에서 `subfolders`의 `"연도별"`, `"{연도}"`, `"{year}"`, `"{YYYY}"`, `"YYYY"`를 `"{mtime.year}"` 템플릿으로 정규화(`normalize_taxonomy_subfolder_template`).
+    - `interpolate_target_template`을 `pub`으로 공개하고 `classifier/mod.rs`에서 재수출해 고속 규칙과 내용 기반 분류가 동일한 치환 로직을 공유하도록 통합.
+  - `crates/folderpilot-core/src/classifier/mod.rs`:
+    - `direct_taxonomy_mode`에서 내용 기반 분류 결과(`topic_label`)에 `{...}` 템플릿 플레이스홀더가 포함된 경우 파일 수정일(`modified_at`) 또는 EXIF 촬영일을 이용해 실제 연도 경로(예: `"10. 회의기록/2025"`)로 자동 치환하고 `topic_key`(`direct::...`) 및 `decision_reason`을 함께 갱신.
+    - 타임스탬프가 없는 경우 미치환 세그먼트를 제거해 리터럴 `"연도별"` 또는 `"{mtime.year}"` 폴더가 생성되지 않도록 방지.
+
+## 22.3 Rule-Aware Unnumbered Fallback (Duplicate Decimal Fix)
+
+- **배경:** `rules/사무용_RULES.md` 실행 시 Johnny.Decimal 번호가 없는 분류 결과(TF-IDF 클러스터/AI 응답 등)가 `grouping.rs`의 하드코딩된 `UNNUMBERED_FALLBACK_FOLDER`(`"30. Resources/99. Etc"`)로 이동하여, 규칙에 정의된 `"30. 계약_공문/2026"`과 동일 decimal(`30.`) 폴더가 중복 생성되는 문제가 발생했다.
+- **구현 내용:**
+  - `crates/folderpilot-core/src/models/plan.rs`: `PlanningOptions`에 `unnumbered_fallback_folder: Option<String>` 필드 추가.
+  - `crates/folderpilot-core/src/organizer/grouping.rs`: `direct_taxonomy_mode`에서 미번호 항목 폴백 경로를 `options.unnumbered_fallback_folder` → `options.fallback_folder` → `UNNUMBERED_FALLBACK_FOLDER`(`"30. Resources/99. Etc"`) 순으로 결정하도록 수정.
+  - `src-tauri/src/commands/analysis.rs`: `plan_opts` 및 `options` 생성 시 규칙의 `unnumbered_fallback_folder`를 플래너에 전달.
+  - `src-tauri/src/ai/gemini.rs`: 프롬프트 내 하드코딩된 `30. Resources/99. Etc` 안내를 규칙 파일의 `unnumbered_fallback_folder`/`fallback_folder`를 우선시하도록 수정.
+
+## 22.4 Office Rules `이력서/포트폴리오` Consolidation & Preview Filename Search
+
+- **`rules/사무용_RULES.md`:**
+  - `55. 이력서` 주제 폴더(`subfolders: - "연도별"`) 및 최우선 고속 규칙 `O01b_Resume_Portfolio` 추가.
+  - 파일명에 `이력서`, `포트폴리오`, `자기소개서`, `자소서`, `경력기술서`, `resume`, `portfolio`가 포함된 모든 파일은 확장자와 무관하게 **`55. 이력서/{mtime.year}`**로 통합 분류.
+- **미리보기 파일명/패턴 검색 (`src/pages/PreviewPage.tsx`, `src/i18n/ko.ts`, `src/i18n/en.ts`):**
+  - 우측 작업 목록 헤더에 실시간 검색 입력창(`Search` / `X` 초기화 / 일치 건수 배지 / `전체 그룹에서 검색`) 추가.
+  - 대소문자 무시 부분 문자열 매칭 및 `*`/`?` 와일드카드 패턴 매칭으로 대상 파일명(`sourceRelPath`·`targetRelPath`의 파일명)을 필터링하여 **기존 위치 → 이동 예정 위치**를 즉시 확인 가능.
+
+## 22.5 Pure-Rust Internalized Topic Modeling (LDA + NTM Ensemble)
+
+- **배경:** 특정 규칙(`이력서/포트폴리오` 등)에만 의존하지 않고, 사전 정의 키워드/규칙으로 잡히지 않는 문서들도 잠재 주제를 자동 발견하여 묶을 수 있도록 **LDA**와 **NTM** 알고리즘을 외부 ML 크레이트 없이 순수 Rust로 내재화하고 기본값으로 활성화했다.
+- **구현 모듈 (`crates/folderpilot-core/src/classifier/topic_model.rs`):**
+  - **LDA (Latent Dirichlet Allocation):** Collapsed Gibbs Sampling(35회 반복, 고정 시드 `SplitMix64`)으로 문서-토픽(`theta`)·토픽-단어(`phi`) 분포를 결정론적으로 추정.
+  - **NTM (Neural Topic Model):** 경량 ProdLDA 스타일 Bag-of-Words softmax 오토인코더(해석적 역전파, `tanh` 은닉층, L2 정규화) 학습.
+  - **앙상블 정렬 및 결합:** LDA/NTM 토픽-단어 분포의 코사인 유사도 기반 그리디 정렬 후 `0.5 * theta_lda + 0.5 * theta_ntm`으로 융합, 사후 확률 `>= 0.45` 및 최소 문서 수 `>= 2` 조건 충족 시 잠재 주제(`topic_model_<slug>`) 생성.
+- **기본값 통합 (`crates/folderpilot-core/src/classifier/mod.rs`):**
+  - `ClassificationConfig::use_topic_modeling = true`를 기본값으로 설정.
+  - Stage 2b에서 미분류·미클러스터링 문서에 대해 `discover_topics_lda_ntm`을 자동 실행하며, `direct_taxonomy_mode`에서는 발견된 토픽 키워드와 일치하는 Johnny.Decimal 폴더가 있으면 정렬·연도 치환하고 그렇지 않으면 규칙의 `unnumbered_fallback_folder`를 안전하게 유지.
+
+## 22.6 Build-Time `os error 32` Lock-Safe Packaging
+
+- **원인 및 대응:** 실행 파일이 닫혀 있어도 Windows Defender 실시간 검사·검색 인덱서·탐색기 미리보기가 링크 직후 `YPFolderPilot.exe`를 잠시 잠가 Tauri 번들 패치 단계에서 `os error 32`가 발생할 수 있다.
+- **구현 (`scripts/build-windows.ps1`, `package.json` `build:win`):**
+  - 실행 중인 `YPFolderPilot` 프로세스를 사전 감지하고, `pnpm tauri build --no-bundle` 완료 후 배타적 파일 오픈 확인으로 잠금 해제를 대기한 뒤 `pnpm tauri bundle --bundles nsis`를 최대 3회 재시도.
+  - 런타임 파일 이동/삭제는 기존 `folderpilot-core`의 `ERROR_SHARING_VIOLATION (32)` / `ERROR_LOCK_VIOLATION (33)` → `CoreError::FileLocked` 백오프 재시도를 그대로 유지.
+
+## 22.7 Default 3-Level Hierarchy (`주제별 → 서브 주제별 → 연도별`)
+
+- **배경:** 기본 내장 모드에서 파일 포맷(`01. PDF/`, `02. Markdown/`)을 최상위 폴더로 두는 대신 **`주제별 → 서브 주제별 → 연도별`** 3단계 폴더 계층을 기본으로 사용하도록 고도화했다.
+- **구현 내용:**
+  - `crates/folderpilot-core/src/models/plan.rs`: `PlanningOptions`에 `topic_subtopic_year_mode: bool` 추가.
+  - `crates/folderpilot-core/src/organizer/grouping.rs`:
+    - `use_tsy` 활성화 시 표준 규격(`std_*`)은 `기술 및 규격/<규격명>/<YYYY>`, 코드 접두사(`prefix_*`/`custom_prefix_*`)는 `문서 코드/<접두사>/<YYYY>`, 일반·LDA+NTM·클러스터 주제는 `<NN>. <주제>/<최우선 보조 키워드 또는 일반>/<YYYY>`로 배치.
+    - `min_group_size` 및 `singleton_keys` 판정을 상위 주제(`tsy_parent_key`) 단위로 수행하여 같은 주제의 파일들이 서브 주제/연도가 달라도 함께 묶이고 단독 주제만 `00. Resources/`로 이동하도록 보장.
+  - `src-tauri/src/commands/analysis.rs`: 기본 `group_by_format`을 `false`로 전환하고 `!direct_taxonomy_mode && !group_by_format`일 때 `topic_subtopic_year_mode: true`를 기본 활성화. (`.md` 규칙에 `group_by_format: true` 명시 시 기존 형식별 모드 호환 유지.)
+
+## 22.8 Max Top-Level Topic Limit (`max_top_level_topics`)
+
+- **기능 요약:** 분류 시 생성되는 최상위 주제 폴더 수를 제한할 수 있도록 코어 엔진·`rules_md` 파서·SQLite 저장소·Tauri IPC·설정 UI 전반을 확장했다(`None` = 제한 없음, `Some(N)` = 파일 수가 많은 상위 `N`개 유지).
+- **구현 내용:**
+  - `crates/folderpilot-core/src/config.rs` / `storage/repository.rs`: `AppSettings::max_top_level_topics: Option<usize>` 추가(0 이하 검증 차단, SQLite 키 `organizer.max_top_level_topics`).
+  - `crates/folderpilot-core/src/models/plan.rs` / `organizer/grouping.rs`: `PlanningOptions::max_top_level_topics` 추가. `topic_subtopic_year_mode`, `direct_taxonomy_mode`, `group_by_format`, 레거시 플랫 모드 모두에서 상위 주제 개수를 항목 수 내림차순으로 절삭하고 초과 자동 분류 항목은 `TOPIC_LIMIT_EXCEEDED` 경고와 함께 폴백 폴더(`00. Resources` 또는 규칙 `fallback_folder`)로 이동(수동 오버라이드 항목은 보호).
+  - `crates/folderpilot-core/src/classifier/rules_md.rs`: `## 기본 정책`(`max_top_level_topics` / `max_topics` / `최대주제수` / `최대_주제수`) 및 YAML Frontmatter 파싱 지원.
+  - `src-tauri/src/commands/analysis.rs`: 규칙 파일의 `max_top_level_topics`를 우선 적용하고 없으면 앱 설정값을 사용.
+  - `src/pages/SettingsPage.tsx` / `src/types/ipc.ts` / `src/i18n/ko.ts`·`en.ts` / `src/App.tsx`: `최상위 분류 주제 수 제한` 입력 필드 및 유효성 검사(1 이상 정수 또는 빈칸=제한 없음) 추가.
+
+## 22.9 Verification & Release Artifacts (2026-12-22)
+
+- **검증 통과:**
+  - `pnpm lint` (`--max-warnings 0`), `pnpm typecheck` 통과.
+  - `cargo test -p folderpilot-core` 전체 **63/63 통과** (신규 `enforces_max_top_level_topics_cap` 포함).
+- **빌드 산출물 (`pnpm build:win`):**
+  - 실행 파일: `target/release/YPFolderPilot.exe` (**19,218,944 bytes**)
+  - 설치 프로그램: `target/release/bundle/nsis/FolderPilot_0.1.0_x64-setup.exe` (**5,179,669 bytes**)

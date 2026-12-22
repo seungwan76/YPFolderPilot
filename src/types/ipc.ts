@@ -24,6 +24,7 @@ export interface AppSettings {
   uiTheme: ThemeMode;
   aiEnabled: boolean;
   rulesMdPath: string | null;
+  maxTopLevelTopics: number | null;
 }
 
 export interface IpcError {

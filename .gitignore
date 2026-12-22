@@ -1,8 +1,19 @@
 # Dependencies & Build Outputs
 node_modules/
 dist/
+dist-ssr/
 target/
+src-tauri/target/
+coverage/
+*.exe
+*.msi
+*.nsis
+*.pdb
+*.tsbuildinfo
 *.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
 
 # Local App Data / Test Artifacts
 .env

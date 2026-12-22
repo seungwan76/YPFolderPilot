@@ -1080,3 +1080,171 @@ fn pilot_rules_r02_exif_photo_routes_and_renames_on_disk() -> Result<(), Box<dyn
     );
     Ok(())
 }
+
+#[test]
+fn applies_office_rules_content_classification_with_year_end_to_end()
+-> Result<(), Box<dyn std::error::Error>> {
+    use folderpilot_core::{
+        classifier::{classify_items_with_rules, parse_rules_markdown},
+        models::PlanningOptions,
+        organizer::build_organization_plan,
+    };
+
+    let md = include_str!("../../../rules/office_rules.md");
+    let rules = parse_rules_markdown(md);
+
+    // No topic keyword in filename, only in extracted content.
+    let mut content_only_meeting = make_input(
+        "o1",
+        "doc_01.pdf",
+        Some("pdf"),
+        None,
+        Some("주간 회의록 및 주요 안건 정리 내용입니다."),
+        ExtractionStatus::Ok,
+    );
+    content_only_meeting.item.modified_at = Some("2025-05-10T09:00:00Z".to_string());
+
+    // Filename keyword matches fast-path rule directly.
+    let mut fast_path_report = make_input(
+        "o2",
+        "2026_월간_보고서.docx",
+        Some("docx"),
+        None,
+        None,
+        ExtractionStatus::Unsupported,
+    );
+    fast_path_report.item.modified_at = Some("2026-03-01T12:00:00Z".to_string());
+
+    // Two unnumbered similar items cluster into an unnumbered topic label;
+    // under 사무용_RULES.md they must route to `00. 받은파일/00.01. 검토필요`
+    // and never collide on decimal `30.` (`30. Resources/99. Etc` vs `30. 계약_공문`).
+    let mut contract = make_input(
+        "o3",
+        "용역_계약서.pdf",
+        Some("pdf"),
+        None,
+        None,
+        ExtractionStatus::Unsupported,
+    );
+    contract.item.modified_at = Some("2026-04-01T09:00:00Z".to_string());
+
+    let unnumbered_a = make_input(
+        "o4",
+        "alpha_beta_notes_1.txt",
+        Some("txt"),
+        None,
+        Some("special unique jargon phrase xylophone"),
+        ExtractionStatus::Ok,
+    );
+    let unnumbered_b = make_input(
+        "o5",
+        "alpha_beta_notes_2.txt",
+        Some("txt"),
+        None,
+        Some("special unique jargon phrase xylophone"),
+        ExtractionStatus::Ok,
+    );
+
+    let mut resume = make_input(
+        "o6",
+        "홍길동_이력서.pdf",
+        Some("pdf"),
+        None,
+        None,
+        ExtractionStatus::Unsupported,
+    );
+    resume.item.modified_at = Some("2025-11-20T09:00:00Z".to_string());
+
+    let mut portfolio = make_input(
+        "o7",
+        "포트폴리오_보고서.pptx",
+        Some("pptx"),
+        None,
+        None,
+        ExtractionStatus::Unsupported,
+    );
+    portfolio.item.modified_at = Some("2026-06-15T09:00:00Z".to_string());
+
+    let inputs = vec![
+        content_only_meeting,
+        fast_path_report,
+        contract,
+        unnumbered_a,
+        unnumbered_b,
+        resume,
+        portfolio,
+    ];
+    let taxonomy = SeedTaxonomy::load_default()?;
+    let classes = classify_items_with_rules(
+        "job_office",
+        "sc_office",
+        &inputs,
+        &ClassificationConfig {
+            prefer_korean_labels: true,
+            ..Default::default()
+        },
+        &taxonomy,
+        Some(&rules),
+        &CancelToken::new(),
+        &NoopProgressSink,
+    );
+
+    let items: Vec<ScannedItem> = inputs.iter().map(|i| i.item.clone()).collect();
+    let plan = build_organization_plan(
+        "sc_office",
+        r"C:\Temp",
+        &items,
+        &classes,
+        &[],
+        &PlanningOptions {
+            group_by_format: rules.group_by_format.unwrap_or(false),
+            min_group_size: rules.min_group_size.unwrap_or(1),
+            fallback_folder: rules.fallback_folder.clone(),
+            unnumbered_fallback_folder: rules.unnumbered_fallback_folder.clone(),
+            direct_taxonomy_mode: rules.direct_taxonomy_mode,
+            ..Default::default()
+        },
+    );
+
+    let target_for = |src: &str| {
+        plan.items
+            .iter()
+            .find(|i| i.source_rel_path == src)
+            .map(|i| i.target_rel_path.as_str())
+    };
+    assert_eq!(
+        target_for("doc_01.pdf"),
+        Some("10. 회의기록/2025/doc_01.pdf")
+    );
+    assert_eq!(
+        target_for("2026_월간_보고서.docx"),
+        Some("20. 보고서_기획/2026/2026_월간_보고서.docx")
+    );
+    assert_eq!(
+        target_for("용역_계약서.pdf"),
+        Some("30. 계약_공문/2026/용역_계약서.pdf")
+    );
+    assert_eq!(
+        target_for("alpha_beta_notes_1.txt"),
+        Some("00. 받은파일/00.01. 검토필요/alpha_beta_notes_1.txt")
+    );
+    assert_eq!(
+        target_for("alpha_beta_notes_2.txt"),
+        Some("00. 받은파일/00.01. 검토필요/alpha_beta_notes_2.txt")
+    );
+    assert_eq!(
+        target_for("홍길동_이력서.pdf"),
+        Some("55. 이력서/2025/홍길동_이력서.pdf")
+    );
+    assert_eq!(
+        target_for("포트폴리오_보고서.pptx"),
+        Some("55. 이력서/2026/포트폴리오_보고서.pptx")
+    );
+    assert!(
+        !plan
+            .items
+            .iter()
+            .any(|i| i.target_rel_path.starts_with("30. Resources/"))
+    );
+    Ok(())
+}

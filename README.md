@@ -14,20 +14,23 @@ FolderPilot은 사용자가 지정한 폴더 내부의 파일과 하위 폴더�
 - **오프라인 우선 동작:** 모든 핵심 기능(스캔, 추출, 분류, 미리보기, 이동, 이력, Undo/복구)이 인터넷 연결 없이 로컬에서 실행됩니다.
 - **원본 보호 & 명시적 승인:** 사용자가 미리보기에서 계획을 승인(`plan_hash` 검증)하기 전까지 파일 시스템은 절대 변경되지 않습니다. 기존 파일은 어떤 경우에도 덮어쓰지 않습니다.
 - **안전한 트랜잭션 & LIFO Undo:** 외부 NDJSON Transaction Journal에 의도를 먼저 기록(fsync)하고 단일 홉으로 이동합니다. 동일 볼륨 메타/`file_id` 검증, 교차 볼륨 전체 BLAKE3 검증, 중단 작업 복구, 루트별 **LIFO 강제 Undo**를 지원합니다.
-- **형식별 상위 폴더 → 주제별 하위 폴더 정리 (기본 모드):**
-  - 예: `00. Resources/`, `01. PDF/IEEE/`, `01. PDF/KEPIC/`, `02. Markdown/IEEE/`, `02. Markdown/KEPIC/`
-  - 자동 분류 주제 폴더는 **최소 2개 이상** 규칙을 적용하며, 묶이지 못한 파일·단독 파일은 모두 `00. Resources/`로 이동합니다.
+- **주제별 → 서브 주제별 → 연도별 3단계 정리 (기본 모드):**
+  - 예: `00. Resources/`, `01. 기술 및 규격/KEPIC/2025/`, `01. 기술 및 규격/IEEE/2026/`, `02. 이력서 및 경력/포트폴리오/2025/`, `02. 이력서 및 경력/일반/2026/`
+  - 파일 포맷(`PDF`, `Markdown` 등) 대신 **주제 → 서브 주제 → 연도(파일 수정일)** 기준으로 정리하며, 상위 주제별 **최소 2개 이상** 규칙을 적용해 단독·미분류 파일은 `00. Resources/`로 이동합니다.
+  - 사용자 `.md` 규칙 파일에 `group_by_format: true`를 명시하면 기존 형식별(`01. PDF/<주제>/`) 모드도 계속 사용할 수 있습니다.
+  - **최상위 분류 주제 수 제한(`max_top_level_topics`):** 설정 화면 또는 `.md` 규칙 파일(`max_top_level_topics` / `max_topics` / `최대주제수`)에서 개수를 제한하면 파일 수가 많은 상위 주제만 유지하고 나머지는 폴백 폴더(`00. Resources/` 등)로 이동합니다.
 - **표준 규격 접두사 & 한글/영문 하이브리드 분류:**
-  - `IEEE`, `KEPIC` (`ENB`/`END`/`ENE`/`EME`/`QAP`), `IEC`, `ISO`, `NUREG`, `EPRI`, `KINS`, `KS` 등 기술 규격 접두사와 반복되는 대문자 코드 접두사 자동 통합
-  - 23개 목적 기반 Seed Taxonomy + 한글 복합명사 부분 매칭 + 영문 단·복수 정규화 + TF-IDF 코사인 유사도 클러스터링
+  - 기술 규격 접두사와 반복되는 대문자 코드 접두사 자동 통합
+  - 23개 목적 기반 Seed Taxonomy + 한글 복합명사 부분 매칭 + 영문 단·복수 정규화 + TF-IDF 코사인 유사도 클러스터링 + **순수 Rust 내장 LDA + NTM 앙상블 토픽 모델링**(기본 활성화, 오프라인 결정론적 동작)
   - 프로젝트 마커(`.git`, `Cargo.toml`, `package.json` 등) 및 단일 형식의 다중 하위 폴더 구조(`이력서/삼성/`, `이력서/현대/`) 보존
 - **사용자 정의 정리 규칙 Markdown (`.md`) 지원:**
   - 설정 화면 또는 대시보드 배지에서 원하는 `.md` 규칙 파일을 선택해 취향대로 정리 방식을 바꿀 수 있습니다.
-  - 간편 규칙 포맷과 **[rules/para_jd.md](rules/para_jd.md)**(`PARA-JD-Hybrid-Adaptive`, Johnny.Decimal **`"숫자. 폴더네임"`** 표준, 무번호 항목 `30. Resources/99. Etc` 취합)를 모두 지원합니다.
+  - 간편 규칙 포맷과 **[rules/para_jd.md](rules/para_jd.md)**(`PARA-JD-Hybrid-Adaptive`, Johnny.Decimal **`"숫자. 폴더네임"`** 표준, 무번호 항목 `00. Resources/99. Etc` 취합)를 모두 지원합니다.
 - **순수 Rust EXIF·미디어 촬영일 추출기:**
   - JPEG, TIFF/DNG/RAW, HEIC/HEIF, MP4/MOV(`moov/mvhd`)의 촬영일/생성 시각을 외부 크레이트 없이 추출해 `R02_Personal_Photos_EXIF` 같은 규칙으로 연/월 분류 및 파일명 템플릿을 제안합니다.
-- **미리보기(Preview) 수동 편집:**
+- **미리보기(Preview) 수동 편집 및 파일명 검색:**
   - 예정 주제 폴더 **이름 변경**, **수동 폴더 추가/삭제**, 작업별 **이동 대상 폴더 드롭다운 변경**을 지원하며 변경 즉시 `plan_hash`가 재계산됩니다.
+  - 우측 작업 목록의 **파일명/패턴 검색창**(부분 문자열 및 `*`/`?` 와일드카드 지원)으로 특정 파일의 **기존 위치 → 이동 예정 위치**를 즉시 조회할 수 있습니다.
 - **선택적 외부 AI 보조 분류 (Google Gemini):**
   - `.env`에 유효한 `GEMINI_API_KEY`가 있으면 자동 활성화되며, 명시적 동의 후 불확실 항목의 **파일명과 상위 키워드(최대 10개, 본문 원문 제외)**만 전송합니다.
   - API 호출 실패 시 경고 후 자동으로 비활성화되고 오프라인 로컬 결과로 폴백합니다.
@@ -56,7 +59,7 @@ FolderPilot/
 ├── crates/
 │   └── folderpilot-core/        # Tauri/네트워크 의존성이 없는 독립 Rust 코어 엔진
 │       ├── src/
-│       │   ├── classifier/      # 토크나이저, 23개 Taxonomy, TF-IDF, 접두사, rules_md 파서
+│       │   ├── classifier/      # 토크나이저, 23개 Taxonomy, TF-IDF, LDA+NTM 토픽 모델, 접두사, rules_md 파서
 │       │   ├── extractor/       # 20개 확장자 콘텐츠 추출기 + 순수 Rust EXIF 추출기
 │       │   ├── organizer/       # Johnny.Decimal 명명, 그룹핑, Read-Only 플래너
 │       │   ├── platform/        # RootGuard 경로 보안, Windows 파일/해시 추상화
@@ -132,11 +135,15 @@ cargo test --workspace
 ### Windows NSIS 설치 프로그램 빌드
 
 ```powershell
+# 권장: os error 32 잠금 대기·재시도가 포함된 안전 빌드 스크립트
+pnpm build:win
+
+# 또는 직접 실행
 pnpm tauri build --bundles nsis
 ```
 
 빌드 산출물:
-- 실행 파일: `target/release/folderpilot.exe`
+- 실행 파일: `target/release/YPFolderPilot.exe`
 - 설치 프로그램: `target/release/bundle/nsis/FolderPilot_0.1.0_x64-setup.exe`
 
 > **WebView2 안내:** 대상 PC에 Microsoft Edge WebView2 Runtime이 없는 경우 NSIS 설치기가 인터넷 연결 후 다운로드하도록 한/영 안내 메시지를 표시합니다.
@@ -156,7 +163,6 @@ pnpm tauri build --bundles nsis
 
 ## 형식명 접두사
 - IEEE -> IEEE
-- KEPIC, ENB, END, ENE -> KEPIC
 
 ## 주제 키워드
 - 보안점검: 취약점, 펜테스트, pentest
@@ -168,15 +174,15 @@ pnpm tauri build --bundles nsis
 ### 2. PARA-JD 하이브리드 형식 ([rules/para_jd.md](rules/para_jd.md))
 
 - YAML Frontmatter(`algorithm_name`, `max_folder_depth`, `ai_policy`, `safety_policy.never_touch_patterns`)
-- `# [MACHINE_READABLE_TAXONOMY]` 고정 디렉터리 트리 및 `#` 주석 키워드
+- `# [MACHINE_READABLE_TAXONOMY]` 고정 디렉터리 트리 및 `#` 주석 키워드 (하위 폴더의 `연도별`, `{연도}`, `{year}`, `{YYYY}`, `YYYY`는 `{mtime.year}`로 자동 정규화되어 내용 기반 분류 결과에도 파일 수정일/EXIF 연도가 자동 결합됨)
 - `# [MACHINE_READABLE_RULES]` Stage 2 고속 규칙 (`extensions`, `filename_regex`, `has_exif_date`, `rename_template`)
-- 모든 번호형 폴더는 **`"숫자. 폴더네임"`** 형식(예: `20. Areas/21. Finance_Tax`)을 사용하며, Johnny.Decimal 번호가 없는 항목은 **`30. Resources/99. Etc`**로 취합됩니다.
+- 모든 번호형 폴더는 **`"숫자. 폴더네임"`** 형식(예: `20. Areas/21. Finance_Tax`)을 사용하며, Johnny.Decimal 번호가 없는 항목은 **`00. Resources/99. Etc`**로 취합됩니다.
 
 ---
 
 ## 🤖 선택적 외부 AI 연동 (`.env`)
 
-외부 AI 없이도 FolderPilot은 100% 로컬로 동작합니다. 선택적으로 Google Gemini 보조 분류를 사용하려면 [.env.example](.env.example)을 참고해 프로젝트 루트(또는 `folderpilot.exe` 옆)에 `.env` 파일을 생성하세요.
+외부 AI 없이도 FolderPilot은 100% 로컬로 동작합니다. 선택적으로 Google Gemini 보조 분류를 사용하려면 [.env.example](.env.example)을 참고해 프로젝트 루트(또는 `YPFolderPilot.exe` 옆)에 `.env` 파일을 생성하세요.
 
 ```env
 GEMINI_API_KEY="YOUR_ACTUAL_GEMINI_API_KEY"

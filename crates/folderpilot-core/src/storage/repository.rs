@@ -17,6 +17,7 @@ const KEY_UI_LANGUAGE: &str = "ui.language";
 const KEY_UI_THEME: &str = "ui.theme";
 const KEY_AI_ENABLED: &str = "ai.enabled";
 const KEY_RULES_MD_PATH: &str = "rules.md_path";
+const KEY_MAX_TOP_LEVEL_TOPICS: &str = "organizer.max_top_level_topics";
 
 /// SQLite-backed repository for [`AppSettings`].
 pub struct SettingsRepository<'a> {
@@ -74,6 +75,9 @@ impl<'a> SettingsRepository<'a> {
             rules_md_path: self
                 .get_json(KEY_RULES_MD_PATH)?
                 .unwrap_or(defaults.rules_md_path),
+            max_top_level_topics: self
+                .get_json(KEY_MAX_TOP_LEVEL_TOPICS)?
+                .unwrap_or(defaults.max_top_level_topics),
         })
     }
 
@@ -120,6 +124,12 @@ impl<'a> SettingsRepository<'a> {
         upsert_json(&tx, KEY_UI_THEME, &settings.ui_theme, &now)?;
         upsert_json(&tx, KEY_AI_ENABLED, &settings.ai_enabled, &now)?;
         upsert_json(&tx, KEY_RULES_MD_PATH, &settings.rules_md_path, &now)?;
+        upsert_json(
+            &tx,
+            KEY_MAX_TOP_LEVEL_TOPICS,
+            &settings.max_top_level_topics,
+            &now,
+        )?;
 
         tx.commit()?;
         Ok(())

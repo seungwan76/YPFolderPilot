@@ -92,6 +92,13 @@ export function SettingsPage({
       setValidationError(dict.settings.thresholdError);
       return;
     }
+    if (
+      draft.maxTopLevelTopics !== null &&
+      (!Number.isInteger(draft.maxTopLevelTopics) || draft.maxTopLevelTopics < 1)
+    ) {
+      setValidationError(dict.settings.maxTopLevelTopicsError);
+      return;
+    }
 
     const patterns = excludeText
       .split(/[\n,]/)
@@ -155,6 +162,32 @@ export function SettingsPage({
             <option value="preserve_folders">{dict.settings.moveUnitPreserve}</option>
             <option value="flatten_all">{dict.settings.moveUnitFlatten}</option>
           </select>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="max-top-level-topics" className="block text-sm font-medium">
+            {dict.settings.maxTopLevelTopicsLabel}
+          </label>
+          <input
+            id="max-top-level-topics"
+            type="number"
+            min={1}
+            step={1}
+            placeholder={dict.settings.maxTopLevelTopicsPlaceholder}
+            aria-describedby="max-top-level-topics-hint"
+            className="w-full rounded-md border border-[var(--fp-border)] bg-[var(--fp-elevated)] px-3 py-2 text-sm text-[var(--fp-text)] placeholder:text-[var(--fp-muted)]"
+            value={draft.maxTopLevelTopics ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              setDraft({
+                ...draft,
+                maxTopLevelTopics: raw === "" ? null : Number(raw),
+              });
+            }}
+          />
+          <p id="max-top-level-topics-hint" className="text-xs text-[var(--fp-muted)]">
+            {dict.settings.maxTopLevelTopicsHint}
+          </p>
         </div>
 
         <div className="space-y-1.5">

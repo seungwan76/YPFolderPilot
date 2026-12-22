@@ -120,6 +120,10 @@ export const en = {
     rulesMdSaveSample: "Save sample .md",
     rulesMdClear: "Reset to default",
     rulesMdSampleSaved: "Sample rules template saved",
+    maxTopLevelTopicsLabel: "Max top-level classification topics",
+    maxTopLevelTopicsHint: "Leave blank for unlimited topics. When set, only the largest top-level topics are kept and overflow items are placed in the fallback folder (e.g. 00. Resources).",
+    maxTopLevelTopicsPlaceholder: "Unlimited",
+    maxTopLevelTopicsError: "Max top-level topics must be an integer of at least 1.",
   },
   placeholders: {
     analysisTitle: "Classification Analysis",
@@ -188,6 +192,10 @@ export const en = {
     customEmptyTag: "Empty — move files here",
     resourcesLabel: "00. Resources",
     duplicateFolderError: "A folder with that name already exists.",
+    searchPlaceholder: "Search filename/pattern (e.g. resume, *.pdf)",
+    searchClear: "Clear search",
+    searchAllGroups: "Search all groups",
+    searchResultCount: "Matches",
   },
   history: {
     title: "Transaction History & Recovery",

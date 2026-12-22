@@ -8,6 +8,7 @@ pub mod similarity;
 pub mod taxonomy;
 pub mod tfidf;
 pub mod tokenizer;
+pub mod topic_model;
 
 pub use ai_provider::{
     AiClassificationContext, AiClassificationHint, AiClassifierProvider, NullAiProvider,
@@ -16,13 +17,17 @@ pub use confidence::calibrate_tier;
 pub use prefix::{PrefixFamily, count_prefix_families, detect_prefix_family};
 pub use rules_md::{
     CustomFormatRule, CustomPrefixRule, CustomRules, CustomTopicRule, DEFAULT_RULES_TEMPLATE_KO,
-    FastPathMatch, FastPathRule, apply_custom_topics, load_rules_markdown_file,
-    match_custom_format, match_custom_prefix, match_fast_path_rule, parse_rules_markdown,
+    FastPathMatch, FastPathRule, apply_custom_topics, interpolate_target_template,
+    load_rules_markdown_file, match_custom_format, match_custom_prefix, match_fast_path_rule,
+    parse_rules_markdown,
 };
 pub use similarity::{ClusterCandidate, TopicCluster, cluster_unmatched};
 pub use taxonomy::{SeedTaxonomy, TaxonomyCandidate, TaxonomyKeyword, TaxonomyTopic};
 pub use tfidf::{SparseVector, build_tfidf_vectors, cosine_similarity};
 pub use tokenizer::{is_generic_dir_name, normalized_stem_key, tokenize_weighted};
+pub use topic_model::{
+    DiscoveredTopic, TopicDocument, TopicModelConfig, discover_topics_lda_ntm,
+};
 
 use crate::{
     cancel::CancelToken,
@@ -47,6 +52,8 @@ pub struct ClassificationConfig {
     pub similarity_threshold: f64,
     /// Use Korean display names from taxonomy when available.
     pub prefer_korean_labels: bool,
+    /// Enable internalized pure-Rust LDA + NTM ensemble topic modeling (default: `true`).
+    pub use_topic_modeling: bool,
 }
 
 impl Default for ClassificationConfig {
@@ -55,6 +62,7 @@ impl Default for ClassificationConfig {
             thresholds: ClassificationThresholds::default(),
             similarity_threshold: 0.38,
             prefer_korean_labels: false,
+            use_topic_modeling: true,
         }
     }
 }
@@ -339,6 +347,28 @@ pub fn classify_items_with_rules(
         }
     }
 
+    // Stage 2b: Internalized LDA + NTM ensemble topic modeling (enabled by default)
+    // over remaining unmatched items not already assigned to a High taxonomy match or tight cluster.
+    let topic_model_results: Vec<DiscoveredTopic> = if config.use_topic_modeling {
+        let tm_docs: Vec<TopicDocument<'_>> = unmatched_candidates
+            .iter()
+            .filter(|c| !cluster_for_idx.contains_key(&c.global_idx))
+            .map(|c| TopicDocument {
+                global_idx: c.global_idx,
+                weighted_terms: &combined_docs[c.global_idx],
+            })
+            .collect();
+        discover_topics_lda_ntm(&tm_docs, &TopicModelConfig::default())
+    } else {
+        Vec::new()
+    };
+    let mut topic_model_for_idx: BTreeMap<usize, &DiscoveredTopic> = BTreeMap::new();
+    for tm in &topic_model_results {
+        for &global_idx in &tm.member_indices {
+            topic_model_for_idx.entry(global_idx).or_insert(tm);
+        }
+    }
+
     // Stage 3: Select single winning topic per item with deterministic tie-breaking.
     // Order: Stage 2 Fast-Path rules -> Prefix families -> Taxonomy / TF-IDF clustering.
     let mut results = Vec::with_capacity(n);
@@ -544,23 +574,91 @@ pub fn classify_items_with_rules(
                         },
                     )
                 }
-                (None, None) => (
-                    None,
-                    None,
-                    0.0,
-                    ClassifierSource::LocalHybrid,
-                    Vec::new(),
-                    Vec::new(),
-                    match inp.extraction_status {
-                        ExtractionStatus::Ok => {
-                            "Insufficient topic keywords or similarity peers".to_string()
-                        }
-                        other => format!(
-                            "No strong filename match (extraction: {})",
-                            other.as_db_str()
-                        ),
-                    },
-                ),
+                (None, None) => {
+                    if let Some(tm) = topic_model_for_idx.get(&idx).copied() {
+                        // In direct taxonomy mode, try aligning the discovered LDA+NTM topic
+                        // to a declared decimal taxonomy folder; otherwise keep the topic label
+                        // so the planner applies the rule's `unnumbered_fallback_folder` safely.
+                        let aligned_tax = if direct_taxonomy_mode {
+                            taxonomy_ref
+                                .topics
+                                .iter()
+                                .filter_map(|t| {
+                                    let overlap = tm
+                                        .top_terms
+                                        .iter()
+                                        .filter(|term| {
+                                            t.keywords
+                                                .iter()
+                                                .any(|kw| kw.term.eq_ignore_ascii_case(term))
+                                        })
+                                        .count();
+                                    if overlap > 0 {
+                                        Some((overlap, t))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .max_by_key(|(overlap, t)| (*overlap, &t.topic_key))
+                                .map(|(_, t)| t)
+                        } else {
+                            None
+                        };
+                        let (tm_key, tm_label) = if let Some(t) = aligned_tax {
+                            let label = if config.prefer_korean_labels {
+                                t.display_name_ko.clone()
+                            } else {
+                                t.display_name.clone()
+                            };
+                            (t.topic_key.clone(), label)
+                        } else {
+                            (tm.topic_key.clone(), tm.label.clone())
+                        };
+                        let tm_score = (tm.confidence * 0.82).clamp(0.45, 0.78);
+                        let kw = tm
+                            .top_terms
+                            .iter()
+                            .take(4)
+                            .map(|term| KeywordMatch {
+                                term: term.clone(),
+                                field: "lda_ntm".to_string(),
+                                contribution: tm_score / tm.top_terms.len().max(1) as f64,
+                            })
+                            .collect();
+                        (
+                            Some(tm_key),
+                            Some(tm_label),
+                            tm_score,
+                            ClassifierSource::LocalHybrid,
+                            kw,
+                            Vec::new(),
+                            format!(
+                                "Topic modeled by LDA+NTM ensemble (lda={:.2}, ntm={:.2}, terms=[{}])",
+                                tm.lda_score,
+                                tm.ntm_score,
+                                tm.top_terms.join(", ")
+                            ),
+                        )
+                    } else {
+                        (
+                            None,
+                            None,
+                            0.0,
+                            ClassifierSource::LocalHybrid,
+                            Vec::new(),
+                            Vec::new(),
+                            match inp.extraction_status {
+                                ExtractionStatus::Ok => {
+                                    "Insufficient topic keywords or similarity peers".to_string()
+                                }
+                                other => format!(
+                                    "No strong filename match (extraction: {})",
+                                    other.as_db_str()
+                                ),
+                            },
+                        )
+                    }
+                }
             };
 
         let tier = calibrate_tier(
@@ -569,11 +667,47 @@ pub fn classify_items_with_rules(
             inp.extraction_status,
             is_atomic,
         );
-        let (final_key, final_label) = if tier == ConfidenceTier::Unclassified {
+        let (mut final_key, mut final_label) = if tier == ConfidenceTier::Unclassified {
             (None, None)
         } else {
             (topic_key, topic_label)
         };
+        let mut final_reason = reason;
+
+        // Resolve template placeholders (e.g. `{mtime.year}` normalized from `연도별`)
+        // in content-based direct taxonomy classification results.
+        if direct_taxonomy_mode
+            && let Some(ref raw_label) = final_label
+            && raw_label.contains('{')
+            && raw_label.contains('}')
+        {
+            let exif_date = if raw_label.contains("{exif.")
+                && inp.item.entry_type == EntryType::File
+                && crate::extractor::is_exif_media_extension(inp.item.extension.as_deref())
+            {
+                crate::extractor::extract_exif_date(
+                    std::path::Path::new(&inp.item.absolute_path),
+                    inp.item.extension.as_deref(),
+                )
+            } else {
+                None
+            };
+            let resolved = interpolate_target_template(
+                raw_label,
+                inp.item.modified_at.as_deref(),
+                exif_date.as_ref(),
+            );
+            if !resolved.is_empty() {
+                if final_key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("direct::"))
+                {
+                    final_key = Some(format!("direct::{resolved}"));
+                }
+                final_reason = format!("{final_reason} -> '{resolved}'");
+                final_label = Some(resolved);
+            }
+        }
 
         results.push(ClassificationResult {
             id: format!("cl_{}", Uuid::now_v7()),
@@ -589,7 +723,7 @@ pub fn classify_items_with_rules(
                 matched_keywords,
                 similar_items,
                 extraction_status: inp.extraction_status.as_db_str().to_string(),
-                decision_reason: reason,
+                decision_reason: final_reason,
                 suggested_filename: None,
             },
             classified_at: now.clone(),

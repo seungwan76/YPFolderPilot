@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Tauri 2.x desktop shell for FolderPilot"
+default-run = "YPFolderPilot"
+
+[[bin]]
+name = "YPFolderPilot"
+path = "src/main.rs"
 
 [lib]
 name = "folderpilot_lib"

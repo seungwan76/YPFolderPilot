@@ -73,6 +73,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   uiTheme: "dark",
   aiEnabled: false,
   rulesMdPath: null,
+  maxTopLevelTopics: null,
 };
 
 const PAGE_SIZE = 50;
