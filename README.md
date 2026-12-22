@@ -9,7 +9,7 @@ FolderPilot은 사용자가 지정한 폴더 내부의 파일과 하위 폴더�
 
 ---
 
-## ✨ 핵심 특징
+## 핵심 특징
 
 - **오프라인 우선 동작:** 모든 핵심 기능(스캔, 추출, 분류, 미리보기, 이동, 이력, Undo/복구)이 인터넷 연결 없이 로컬에서 실행됩니다.
 - **원본 보호 & 명시적 승인:** 사용자가 미리보기에서 계획을 승인(`plan_hash` 검증)하기 전까지 파일 시스템은 절대 변경되지 않습니다. 기존 파일은 어떤 경우에도 덮어쓰지 않습니다.
@@ -39,7 +39,7 @@ FolderPilot은 사용자가 지정한 폴더 내부의 파일과 하위 폴더�
 
 ---
 
-## 🔄 동작 흐름
+## 동작 흐름
 
 ```mermaid
 flowchart LR
@@ -53,7 +53,7 @@ flowchart LR
 
 ---
 
-## 🧠 최종 분류 알고리즘 파이프라인
+## 최종 분류 알고리즘 파이프라인
 
 기본 내장 모드(`topic_subtopic_year_mode`)와 사용자 `.md` 규칙 모드(`direct_taxonomy_mode`)는 모두 아래의 결정론적 오프라인 우선 파이프라인을 거칩니다.
 
@@ -115,7 +115,7 @@ FolderPilot/
 
 ---
 
-## 🛠 기술 스택
+## 기술 스택
 
 | 영역 | 기술 |
 |---|---|
@@ -130,7 +130,7 @@ FolderPilot/
 
 ---
 
-## 🚀 개발 및 빌드 방법
+## 개발 및 빌드 방법
 
 ### 사전 요구 사항
 
@@ -180,7 +180,7 @@ pnpm tauri build --bundles nsis
 
 ---
 
-## 📝 사용자 정리 규칙 (`.md`) 사용법
+## 사용자 정리 규칙 (`.md`) 사용법
 
 앱의 **설정 → 사용자 정리 규칙 파일 (.md)** 또는 **대시보드 상단 규칙 배지**에서 원하는 `.md` 파일을 선택할 수 있습니다. (규칙을 선택하지 않으면 기본 형식별·주제별 모드로 동작합니다.)
 
@@ -210,7 +210,7 @@ pnpm tauri build --bundles nsis
 
 ---
 
-## 🤖 선택적 외부 AI 연동 (`.env`)
+## 선택적 외부 AI 연동 (`.env`)
 
 외부 AI 없이도 FolderPilot은 100% 로컬로 동작합니다. 선택적으로 Google Gemini 보조 분류를 사용하려면 [.env.example](.env.example)을 참고해 프로젝트 루트(또는 `YPFolderPilot.exe` 옆)에 `.env` 파일을 생성하세요.
 
@@ -225,7 +225,7 @@ GEMINI_MODEL="gemini-3.8-flash"
 
 ---
 
-## 🔒 보안 및 안전 원칙
+## 보안 및 안전 원칙
 
 - `RootGuard`가 선택한 루트 외부로의 경로 탈출(`..`, Symlink, Windows Junction)을 차단합니다.
 - 문서 추출 시 안전 상한(50 MB 크기 / 200 KB 텍스트 / 5초 타임아웃 / PDF 50페이지 / CSV 200행 / ZIP 250 MB·50배 zip-bomb 가드)을 적용합니다.
@@ -235,7 +235,7 @@ GEMINI_MODEL="gemini-3.8-flash"
 
 ---
 
-## 📚 관련 문서
+## 관련 문서
 
 - [docs/README.md](docs/README.md) — 설계 문서 인덱스
 - [docs/user_manual.md](docs/user_manual.md) — 사용자 매뉴얼
@@ -244,6 +244,6 @@ GEMINI_MODEL="gemini-3.8-flash"
 
 ---
 
-## 📄 라이선스
+## 라이선스
 
 `MIT OR Apache-2.0`
